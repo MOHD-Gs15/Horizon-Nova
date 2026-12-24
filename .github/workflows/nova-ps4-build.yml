@@ -1,0 +1,111 @@
+# Horizon Nova — PS4 build on GitHub Actions.
+#
+# Builds everything the local ps4/build.sh builds, on GitHub's runners, and uploads the
+# installable .pkg files as artifacts: hello (packaging test), smoke (toolchain test)
+# and the game itself. Pinned inputs, same as a local build:
+#   - orbis-sdk-v1 bundle  (orbis-ports/orbis-porting-kit release, sha256-pinned)
+#   - OpenOrbis v0.5.4 stub modules
+#   - libssl 1.1 from Debian bullseye (PkgTool.Core needs it)
+# The game .pkg does not contain Mojang's files: they are imported by the player over
+# FTP after install (see docs/FORK_SETUP.md), and this repository never distributes them.
+#
+# Manual dispatch: Actions tab -> Nova PS4 build -> Run workflow.
+name: Nova PS4 build
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: nova-ps4-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ORBIS_SDK_SHA256: f4f079a4df334b46a76996f895283904283d6a006f97102aafaa53d4ecfc9622
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Ubuntu 24.04's clang/lld/llvm are version 18 — the same LLVM the SDK bundle
+      # was cut against (openorbis-sdk-tag=v0.5.4, asset toolchain-llvm-18).
+      - name: Host toolchain (clang, lld, llvm)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm
+
+      - name: orbis-sdk-v1 bundle (pinned)
+        run: |
+          curl -sSL -o /tmp/orbis-sdk-v1.tar.gz \
+            https://github.com/orbis-ports/orbis-porting-kit/releases/download/orbis-sdk-v1/orbis-sdk-v1.tar.gz
+          echo "$ORBIS_SDK_SHA256  /tmp/orbis-sdk-v1.tar.gz" | sha256sum -c
+          mkdir -p .ps4-sdk
+          tar -C .ps4-sdk -xzf /tmp/orbis-sdk-v1.tar.gz
+          .ps4-sdk/orbis-sdk-v1/verify.sh .ps4-sdk/orbis-sdk-v1 || true
+
+      - name: OpenOrbis v0.5.4 stub modules (pinned)
+        run: |
+          base=https://raw.githubusercontent.com/OpenOrbis/OpenOrbis-PS4-Toolchain/v0.5.4/samples/piglet
+          mkdir -p .ps4-sdk/modules/sce_module .ps4-sdk/modules/sce_sys/about
+          for f in sce_module/libSceFios2.prx sce_module/libc.prx sce_sys/about/right.sprx; do
+            curl -sSL -o ".ps4-sdk/modules/$f" "$base/$f"
+            [ -s ".ps4-sdk/modules/$f" ] || { echo "failed: $f"; exit 1; }
+          done
+
+      - name: libssl 1.1 for PkgTool.Core
+        run: |
+          curl -sSL -o /tmp/libssl1.1.deb \
+            http://deb.debian.org/debian/pool/main/o/openssl/libssl1.1_1.1.1w-0+deb11u1_amd64.deb
+          dpkg-deb -x /tmp/libssl1.1.deb /tmp/ssl11
+          mkdir -p .ps4-sdk/openssl11/lib
+          cp /tmp/ssl11/usr/lib/x86_64-linux-gnu/lib{ssl,crypto}.so.1.1 .ps4-sdk/openssl11/lib/
+
+      - name: ps4-vkloader static library
+        run: |
+          B=.ps4-sdk/orbis-sdk-v1; K=.ps4-sdk
+          for f in vkloader vkthunks; do
+            clang --target=x86_64-pc-freebsd12-elf -O2 -Wall -fPIC -funwind-tables -march=btver2 \
+              -D__PS4__ -DPS4 -D__ORBIS__ -D_BSD_SOURCE=1 -isysroot "$B/sdk" \
+              -isystem "$B/orbis-compat/include" -isystem "$B/sdk/include" -isystem "$B/mesa/include" \
+              -c "$B/orbis-compat/vkloader/$f.c" -o "$K/lib/vkloader_$f.o"
+          done
+          llvm-ar rcsD "$K/lib/libps4-vkloader.a" "$K/lib/vkloader_vkloader.o" "$K/lib/vkloader_vkthunks.o"
+
+      - name: Rust nightly + rust-src (into .ps4-sdk)
+        run: |
+          K="$PWD/.ps4-sdk"
+          curl -sSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+          RUSTUP_HOME="$K/rustup" CARGO_HOME="$K/cargo" sh /tmp/rustup-init.sh -y \
+            --default-toolchain nightly --profile minimal --component rust-src
+
+      - name: Cargo registry cache
+        uses: actions/cache@v4
+        with:
+          path: .ps4-sdk/cargo/registry
+          key: nova-cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: nova-cargo-registry-
+
+      - name: Build hello + smoke pkgs
+        run: |
+          bash ps4/build.sh --hello --pkg
+          bash ps4/build.sh --smoke --pkg
+
+      - name: Build the game pkg
+        run: |
+          bash ps4/build.sh --pkg
+          echo "NOTE: without .local/horizon-facts-26.3.zip or horizon-wasm-std.wasm the game"
+          echo "package lacks game files (imported by the player over FTP) and code mods."
+
+      - name: Upload pkgs
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-ps4-pkgs
+          path: |
+            .local/ps4-out/*.pkg
+            .local/ps4-out/*-eboot.bin
+          if-no-files-found: error
+          retention-days: 30

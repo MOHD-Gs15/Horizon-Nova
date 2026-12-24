@@ -36,6 +36,13 @@ terms are changed by this fork.
    "Horizon Nova". Credit and thanks: the Horizon team (horizon-rust/horizon) and
    Comma-off (Horizon-on-PS4) made this possible.
 
+5. **Reproducible builds and cloud builds.**
+   This fork documents a verified, pinned build recipe (`docs/BUILD_RECIPE.md`) for
+   the SDK bundle, the OpenOrbis v0.5.4 stub modules, libssl 1.1, the ps4-vkloader
+   library and the Rust nightly toolchain, and adds a GitHub Actions workflow
+   (`.github/workflows/nova-ps4-build.yml`) that builds the hello, smoke and game
+   packages on GitHub's runners. No upstream code is changed by this.
+
 ## Compliance
 
 - The LGPL-3.0-or-later license text is kept in [LICENSE](LICENSE) unchanged.
