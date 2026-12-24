@@ -108,3 +108,21 @@ runner أوبونتو 24.04 (4 أنوية) ثم يبني الثلاثة: hello �
   ويعرض الخطوة والعنوان على الشاشة عند التعليق — اقرأ الملف عبر FTP إن حدث.
 - Slim وليس Pro: الرمز يُبنى بـ `ATTRIBUTE` واحد لكل الأجهزة (يدعم Pro أيضاً)، لا
   تغيير مطلوب في البناء؛ الفرق المتوقع هو الأداء فقط (وثّق FPS في README عند التجربة).
+
+## 6. نتيجة التدقيق المرجعية (25 ديسمبر 2026)
+
+بعد اكتمال بناء اللعبة على السحابة، استُخرجت القائمة المرجعية المطلقة من `horizon-client.oelf`
+(الملف في الـ artifact السحابي، والتوقيع الزائف ينقل DYNAMIC خارج حدود eboot لذا يُقرأ الـ OELF):
+
+- **227 دالة مستوردة** إجمالاً (بقائمة `data/required_symbols_full.txt` في المستودع).
+- **83 رمز `sce*`** — هي ما يُدقَّق ضد exports الـ libkernel الخاص بـ 12.52 في البوابة B.
+- الفرق عن قائمة المصدر (61): **23 رمزاً إضافياً** كلها من Mesa RADV/vkloader/orbis-compat المترجمة داخل الثنائي
+  (عائلة `sceGnm*` لإرسال أوامر GPU، ورموز خرائط الذاكرة `sceKernelMap*`)، ورمز واحد في قائمة المصدر
+  (`sceKernelInternalMemoryGetAvailableSize`) لم يعد يُستورد فعلياً في الثنائي.
+
+الأمر (على أي آلة فيها dump مفكوك من 12.52):
+
+```bash
+python3 scripts/libkernel_diff.py exports libkernel_12.52.dump -o lk_1252.json
+python3 scripts/libkernel_diff.py check data/required_symbols_full.txt lk_1252.json
+```
