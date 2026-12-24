@@ -108,5 +108,6 @@ jobs:
           path: |
             .local/ps4-out/*.pkg
             .local/ps4-out/*-eboot.bin
+            .local/ps4-out/*.oelf
           if-no-files-found: error
           retention-days: 30
