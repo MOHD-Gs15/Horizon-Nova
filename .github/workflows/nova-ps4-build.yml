@@ -66,6 +66,7 @@ jobs:
 
       - name: ps4-vkloader static library
         run: |
+          mkdir -p .ps4-sdk/lib
           B=.ps4-sdk/orbis-sdk-v1; K=.ps4-sdk
           for f in vkloader vkthunks; do
             clang --target=x86_64-pc-freebsd12-elf -O2 -Wall -fPIC -funwind-tables -march=btver2 \
