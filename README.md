@@ -1,14 +1,28 @@
+# Horizon Nova
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="ps4/branding/wordmark-dark.svg">
-    <img src="ps4/branding/wordmark-light.svg" alt="Horizon on PS4" width="480">
+    <img src="ps4/branding/wordmark-light.svg" alt="Horizon Nova" width="480">
   </picture>
 </p>
 
 <p align="center">
-  <b>An unofficial port of <a href="https://github.com/horizon-rust/horizon">Horizon</a> to jailbroken PlayStation 4 consoles.</b><br>
-  Horizon is Minecraft: Java Edition 26.3 rewritten in Rust. This project makes it run natively on the PS4.
+  <b>Horizon Nova — a fork of <a href="https://github.com/Comma-off/Horizon-on-PS4">Horizon-on-PS4</a>
+  that plays offline and together on one console.</b><br>
+  Horizon is Minecraft: Java Edition 26.3 rewritten in Rust. This fork ports it to jailbroken
+  PlayStation 4 consoles — including firmwares below 13.52 (target: 12.52) — with no Microsoft
+  account, split screen, and same-console multiplayer.
 </p>
+
+> [!NOTE]
+> **Why this fork exists.** The base port signs in with a Microsoft account and is only tested
+> on firmware 13.52. Nova replaces the sign-in with an offline profile (name, custom skin and
+> cape, no account at all — carried over from
+> [Horizon-Offline-Launcher](https://github.com/MOHD-Gs15/Horizon-Offline-Launcher)), adds
+> split screen and same-console multiplayer, and targets firmware 12.52.
+> Everything this fork changes stays under the same LGPL-3.0-or-later license — see
+> [NOTICE.md](NOTICE.md) for the list of changes.
 
 > [!WARNING]
 > **Early development.** It is playable on the one console it is tested on, a PS4 Pro. There is nothing to download yet.

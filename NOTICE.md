@@ -1,0 +1,45 @@
+# Horizon Nova — NOTICE
+
+Horizon Nova is a fork of Comma-off/Horizon-on-PS4, which is itself a port of
+horizon-rust/horizon (Minecraft: Java Edition 26.3 rewritten in Rust). All code in
+this repository remains licensed **LGPL-3.0-or-later** (with earlier code also
+available under MIT), exactly as the upstream projects distribute it. No license
+terms are changed by this fork.
+
+## Changes made by this fork (kept up to date as they land)
+
+1. **Offline profiles instead of Microsoft sign-in.**
+   The base port's account flow (`crates/horizon-ps4/src/setup/msa.rs`, `first_start.rs`,
+   `fetch.rs`) performs a Microsoft device sign-in and a Minecraft ownership check before
+   downloading game files. Nova replaces it with an offline profile: a player name chosen
+   on the console, a custom skin and cape from `/data/horizon`, and no Microsoft network
+   calls at all. Game assets are imported by the user from their own copy of
+   Minecraft: Java Edition (FTP into `/data/horizon/resources`), never distributed by us.
+
+2. **Firmware 12.52 support.**
+   The base port is tested only on firmware 13.52 (PS4 Pro, GoldHEN). Nova targets
+   firmware 12.52 as well. The port links libkernel dynamically by symbol name, so the
+   work here is a symbol audit (see `docs/` in the fork's tooling) rather than an
+   offsets rewrite: every imported `sce*` symbol is verified against a libkernel export
+   dump taken from a 12.52 console, and any missing symbols get explicit fallbacks in
+   the C shim.
+
+3. **Split screen and same-console multiplayer.**
+   Upstream Horizon has split screen in development (`crates/horizon-splitscreen`,
+   `split_profiles`, `game/split/`) using one window per player on desktop. Nova maps
+   those player views onto viewports of the PS4's single VideoOut framebuffer, wires a
+   second DualShock pad through the winit orbis backend, and runs an in-process world
+   server with two loopback clients so both players share one console.
+
+4. **Branding and distribution.**
+   Releases of this fork are published from its own repository under the name
+   "Horizon Nova". Credit and thanks: the Horizon team (horizon-rust/horizon) and
+   Comma-off (Horizon-on-PS4) made this possible.
+
+## Compliance
+
+- The LGPL-3.0-or-later license text is kept in [LICENSE](LICENSE) unchanged.
+- Changes to LGPL-covered files are documented above and by the git history of this fork.
+- This project is unofficial, not made or endorsed by the Horizon Team, and not
+  affiliated with or approved by Sony Interactive Entertainment, Mojang or Microsoft.
+- It contains no Minecraft files and never will.
