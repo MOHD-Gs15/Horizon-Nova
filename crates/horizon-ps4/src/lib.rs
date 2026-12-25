@@ -9,6 +9,7 @@
 
 pub mod home;
 pub mod keyboard;
+pub mod nova;
 pub mod setup;
 
 use horizon_client_input::gamepad::{self, Button, PadState};
@@ -459,6 +460,10 @@ fn with_progress<T: Send>(
 pub fn first_start(
     stores: [&(dyn home::store::Store + Sync); home::store::SOURCES.len()],
 ) -> Option<Vec<std::ffi::OsString>> {
+    // Nova's own start (NOTICE.md): offline profiles instead of a Microsoft sign-in.
+    if nova::flow::enabled() {
+        return nova::flow::first_start(stores);
+    }
     use setup::first_start::{Outcome, Setup, Ui};
     let base = data_dir();
     let marked = |dir: &Path| dir.join("horizon-resources.json").is_file();
@@ -527,6 +532,8 @@ pub fn first_start(
             }
             home::Event::SignIn => setup.sign_in_now(&screen),
             home::Event::SignOut => setup.sign_out(&screen),
+            // The profile's page is Nova's own start's (profile is never set here).
+            home::Event::Rename => {}
             home::Event::Quit => return None,
         }
         home.set_account(setup.signed_in_as());

@@ -102,6 +102,23 @@ fn a_mod_is_installed_updated_and_removed_from_its_page() {
 }
 
 #[test]
+fn the_profile_page_renames_instead_of_signing_out() {
+    use Key::*;
+    let dir = folder("profile");
+    let mut home = Home::new(&dir, Some("Nova".into()), false);
+    home.set_profile(true);
+    // The menu's Account row leads to the profile's page, and its one action is the name.
+    assert_eq!(press(&mut home, &[Down, Down, Confirm, Confirm]), Event::Rename);
+    // The page draws, with the player's name and the skin hint.
+    let mut canvas = Canvas::default();
+    home.draw(&mut canvas);
+    // A profile without a name yet: the one action gives them one.
+    home.set_account(None);
+    assert_eq!(home.press(Confirm), Event::Rename);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_description_reads_as_plain_text() {
     let text = "# Ores\n**Ten** metals, see [the page](https://a.b/c).\nAnd more.\n\n\
                 ![shot](https://a.b/d.png)\n- `tin`\n- lead\n| a | b |\n[open";

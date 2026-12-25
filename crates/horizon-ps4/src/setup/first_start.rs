@@ -277,7 +277,9 @@ impl Setup<'_> {
     }
 }
 
-fn describe(step: Option<&Step>) -> String {
+/// What a step of the install is, for a screen to show. Nova's own start shows the same
+/// progress for the same installer.
+pub(crate) fn describe(step: Option<&Step>) -> String {
     match step {
         None => "Asking Mojang what to download...".into(),
         Some(Step::Checking { done, total }) => {

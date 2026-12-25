@@ -51,6 +51,8 @@ pub enum Event {
     Remove,
     SignIn,
     SignOut,
+    /// The profile's page asks for the player's name (Nova's offline profiles).
+    Rename,
     Quit,
 }
 
@@ -67,6 +69,9 @@ pub struct Home {
     account: Option<String>,
     /// Whether this build has an app ID to sign in with.
     can_sign_in: bool,
+    /// Whether the account page is the offline profile's own (Nova): the player's name,
+    /// and [`Event::Rename`] instead of a sign-in's pages.
+    profile: bool,
     /// What went wrong with the last change.
     problem: Option<String>,
 }
@@ -85,8 +90,15 @@ impl Home {
             offer: 0,
             account,
             can_sign_in,
+            profile: false,
             problem: None,
         }
+    }
+
+    /// Makes the account page the profile's own (Nova's offline profiles): the player's
+    /// name, and [`Event::Rename`] instead of a sign-in's pages.
+    pub fn set_profile(&mut self, on: bool) {
+        self.profile = on;
     }
 
     pub fn set_account(&mut self, account: Option<String>) {
@@ -196,6 +208,7 @@ impl Home {
                     }
                 }
             }
+            (Page::Account, _) if self.profile => return Event::Rename,
             (Page::Account, _) if self.account.is_some() => return Event::SignOut,
             (Page::Account, _) if self.can_sign_in => return Event::SignIn,
             (Page::Account, _) => {}
@@ -337,6 +350,24 @@ impl Home {
 
     fn draw_account(&self, c: &mut Canvas) {
         title(c, "Account");
+        if self.profile {
+            let name = self.account.as_deref().unwrap_or("the player");
+            let text = format!(
+                "Playing as {name}. Each player's progress, settings and skin stay \
+                 theirs on this console."
+            );
+            let mut y = paragraph(c, 290.0, &text);
+            y = paragraph(
+                c,
+                y + 24.0,
+                "A skin and a cape of your own: put skin.png and cape.png in your profile \
+                 folder on this console's storage, by FTP.",
+            );
+            row(c, y + 24.0, 880.0, true, "Change name", "");
+            let x = hint(c, LEFT, 1000.0, true, "Select") + 56.0;
+            hint(c, x, 1000.0, false, "Back");
+            return;
+        }
         let (text, action) = match (&self.account, self.can_sign_in) {
             (Some(name), _) => (
                 format!("Signed in as {name}. Your sign-in is kept on this console."),
