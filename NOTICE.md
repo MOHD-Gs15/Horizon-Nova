@@ -15,6 +15,14 @@ terms are changed by this fork.
    on the console, a custom skin and cape from `/data/horizon`, and no Microsoft network
    calls at all. Game assets are imported by the user from their own copy of
    Minecraft: Java Edition (FTP into `/data/horizon/resources`), never distributed by us.
+   *Implemented* in `crates/horizon-ps4/src/nova/` (`profile`, `name`, `launch`, `flow`):
+   one profile per PS4 user under `/data/horizon/profiles`, written atomically (0600,
+   temp + fsync + rename), a vanilla offline UUID that stays across renames, name rules
+   and case-collision checks as the game's own, per-profile settings through the engine's
+   `--player-dir`, skin/cape through its `HORIZON_OFFLINE_*` variables, a profile page in
+   the launcher's Account screen, and `HORIZON_NOVA_MSA=1` as a temporary way back to the
+   base port's flow. The wiring is three lines in `first_start` plus a `Rename` arm
+   (`crates/horizon-ps4/src/lib.rs`, `home/mod.rs`); the MSA path itself is unchanged.
 
 2. **Firmware 12.52 support.**
    The base port is tested only on firmware 13.52 (PS4 Pro, GoldHEN). Nova targets
