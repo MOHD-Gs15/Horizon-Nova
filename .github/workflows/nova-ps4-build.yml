@@ -9,10 +9,14 @@
 # The game .pkg does not contain Mojang's files: they are imported by the player over
 # FTP after install (see docs/FORK_SETUP.md), and this repository never distributes them.
 #
-# Manual dispatch: Actions tab -> Nova PS4 build -> Run workflow.
+# Manual dispatch: Actions tab -> Nova PS4 build -> Run workflow. Pushing a nova branch
+# builds it too, so the packages are ready without touching the Actions tab.
 name: Nova PS4 build
 
 on:
+  push:
+    branches:
+      - 'nova/**'
   workflow_dispatch:
   workflow_call:
 

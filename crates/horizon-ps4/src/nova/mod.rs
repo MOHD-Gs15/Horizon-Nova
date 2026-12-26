@@ -8,9 +8,11 @@
 //! - [`profile`] keeps the profiles under `/data/horizon/profiles`, each written whole
 //!   or not at all.
 //! - [`launch`] builds the game's arguments and environment for a profile.
+//! - [`settings`] takes the base port's server list and options for a profile's first launch.
 //! - [`flow`] runs the first start and the account page without Microsoft's network.
 
 pub mod flow;
 pub mod launch;
 pub mod name;
 pub mod profile;
+pub mod settings;

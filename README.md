@@ -42,6 +42,7 @@ Tested on a PS4 Pro with firmware 13.52 and GoldHEN. No other console or firmwar
 | Code mods (WebAssembly) | Work: tried with Not Enough Tooltips, through an interpreter. The first start after installing one takes longer |
 | Microsoft account sign-in on the console | Works (Mojang approved the app on 2026-12-22) |
 | Nova: offline profiles — a chosen name per PS4 user, a stable UUID across renames, own settings folder, own skin and cape files | Implemented, tested on a PC; the first run on the console is the next step — [the M1 report](docs/NOVA_M1.md) |
+| Nova: any offline-mode server (M2) — the engine already joins offline servers; Nova moves the base port's server list and options into the profile's folder, and CI builds on every push of a `nova/*` branch | Implemented, tested on a PC; joining on the console is the next step — [the M2 report](docs/NOVA_M2.md) |
 | Quick loading after the first start | Works: about 10 seconds |
 | The PS4's own on-screen keyboard | Works, tried in chat |
 | Home screen | Works |

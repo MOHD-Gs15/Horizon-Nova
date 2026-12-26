@@ -458,6 +458,7 @@ pub fn first_start(
                     continue;
                 }
                 let dir = ctx.store().folder(ctx.kind());
+                super::settings::migrate(&base, &dir);
                 let settings = super::launch::first_settings(&base, &dir);
                 let launch = super::launch::build(&profile, &base, &resources(), &dir, settings);
                 super::launch::apply(&launch);

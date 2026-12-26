@@ -15,13 +15,15 @@ terms are changed by this fork.
    on the console, a custom skin and cape from `/data/horizon`, and no Microsoft network
    calls at all. Game assets are imported by the user from their own copy of
    Minecraft: Java Edition (FTP into `/data/horizon/resources`), never distributed by us.
-   *Implemented* in `crates/horizon-ps4/src/nova/` (`profile`, `name`, `launch`, `flow`):
-   one profile per PS4 user under `/data/horizon/profiles`, written atomically (0600,
-   temp + fsync + rename), a vanilla offline UUID that stays across renames, name rules
+   *Implemented* in `crates/horizon-ps4/src/nova/` (`profile`, `name`, `launch`, `flow`,
+   `settings`): one profile per PS4 user under `/data/horizon/profiles`, written atomically
+   (0600, temp + fsync + rename), a vanilla offline UUID that stays across renames, name rules
    and case-collision checks as the game's own, per-profile settings through the engine's
    `--player-dir`, skin/cape through its `HORIZON_OFFLINE_*` variables, a profile page in
    the launcher's Account screen, and `HORIZON_NOVA_MSA=1` as a temporary way back to the
-   base port's flow. The wiring is three lines in `first_start` plus a `Rename` arm
+   base port's flow. The base port's own `servers.dat` and `options.txt` are taken for a
+   profile's first launch, so a player of the base port keeps their server list (M2).
+   The wiring is three lines in `first_start` plus a `Rename` arm
    (`crates/horizon-ps4/src/lib.rs`, `home/mod.rs`); the MSA path itself is unchanged.
 
 2. **Firmware 12.52 support.**
@@ -49,7 +51,8 @@ terms are changed by this fork.
    the SDK bundle, the OpenOrbis v0.5.4 stub modules, libssl 1.1, the ps4-vkloader
    library and the Rust nightly toolchain, and adds a GitHub Actions workflow
    (`.github/workflows/nova-ps4-build.yml`) that builds the hello, smoke and game
-   packages on GitHub's runners. No upstream code is changed by this.
+   packages on GitHub's runners, on every push of a `nova/*` branch and on demand.
+   No upstream code is changed by this.
 
 ## Compliance
 
