@@ -50,6 +50,14 @@ terms are changed by this fork.
    stub upstream — becomes a real multi-pad `PadRouter` over those seats, with the engine's
    own split-screen runtime (`split/pads.rs`, `owners`) unchanged
    (`crates/horizon-client/src/game/interface/pad/mod.rs`).
+   *Stage B done* (M3B): a platform rule keeps the console to its single window —
+   on orbis every seat lands in Window 1 (`set_window` clamps it, the Setup and
+   bumper choices offer only a place inside it, `HORIZON_SPLIT_WINDOWS` is
+   ignored, and `sync_surfaces` never attempts a second window: winit-orbis
+   would hand one out, and two headless surfaces would present into the same
+   VideoOut). The engine's own shared-window path then lays the players out
+   (`split_layout`) and the Window 1 compositor draws their views — desktop
+   behavior unchanged (`split/windows.rs`, `split/mod.rs`).
 
 4. **Branding and distribution.**
    Releases of this fork are published from its own repository under the name
