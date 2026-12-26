@@ -51,7 +51,7 @@ jobs:
           restore-keys: nova-tests-registry-
 
       - name: The game as the console builds it (no controllers feature)
-        run: cargo test -p horizon-client --no-default-features --lib -- pad:: split::
+        run: 'cargo test -p horizon-client --no-default-features --lib -- pad:: split::'
 
       - name: The PS4 crate
         run: cargo test -p horizon-ps4
