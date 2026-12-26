@@ -75,6 +75,11 @@ unsafe extern "C" {
     fn horizon_ps4_pad_read(handle: i32, out: *mut RawPs4PadState) -> i32;
     fn horizon_ps4_pad_set_lightbar(handle: i32, r: u8, g: u8, b: u8) -> i32;
     fn horizon_ps4_pad_set_vibration(handle: i32, large_motor: u8, small_motor: u8) -> i32;
+    fn horizon_ps4_pads_open(user_id: i32) -> i32;
+    fn horizon_ps4_pad_slot(slot: i32) -> i32;
+    fn horizon_ps4_pad_read_slot(slot: i32, out: *mut RawPs4PadState) -> i32;
+    fn horizon_ps4_pad_set_vibration_slot(slot: i32, large_motor: u8, small_motor: u8) -> i32;
+    fn horizon_ps4_pad_set_lightbar_slot(slot: i32, r: u8, g: u8, b: u8) -> i32;
     fn horizon_ps4_log(line: *const core::ffi::c_char);
     fn horizon_ps4_picture(pixels: *const u32);
     fn horizon_ps4_audio_open(samples_per_grain: i32) -> i32;
@@ -87,6 +92,15 @@ static USER_ID: AtomicI32 = AtomicI32::new(1);
 #[cfg(target_vendor = "sony")]
 static PAD_HANDLE: AtomicI32 = AtomicI32::new(-1);
 static INIT_ONCE: Once = Once::new();
+
+/// The seats split screen gives a pad each, one lightbar colour per seat so a player finds
+/// theirs: P1 blue (the launcher's own cobalt-indigo), P2 red, P3 green, P4 pink.
+#[cfg(target_vendor = "sony")]
+pub const SEAT_LIGHTS: [(u8, u8, u8); 4] =
+    [(45, 110, 245), (220, 60, 50), (60, 200, 90), (230, 90, 180)];
+
+/// How many seats the game's pads take: split screen's player count on this console.
+pub const SEATS: usize = 4;
 
 /// Convert an 8-bit unsigned DualShock 4 stick axis (`0..=255`, center `128`) into `-1.0..=1.0`.
 /// When `invert` is true (vertical Y axes on DS4, where `0` is up and `255` is down), up becomes
@@ -153,10 +167,23 @@ pub struct DualShock4Backend;
 
 pub static DUALSHOCK4_BACKEND: DualShock4Backend = DualShock4Backend;
 
-/// When the motors started by [`DualShock4Backend::rumble`] stop, as `Instant` millis since
-/// [`init`]; `0` while they are still.
-static RUMBLE_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// When the motors each seat started by [`DualShock4Backend::rumble_seat`] stop, as `Instant`
+/// millis since [`init`]; `0` while they are still.
+static RUMBLE_UNTIL: [std::sync::atomic::AtomicU64; SEATS] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Whether each seat's pad carries its lightbar colour already, so it is written once per pad.
+static LIGHTED: [std::sync::atomic::AtomicBool; SEATS] = [
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+];
 
 fn now_millis() -> u64 {
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
@@ -169,53 +196,11 @@ pub fn motor_level(strength: f32) -> u8 {
 
 impl gamepad::fallback::FallbackBackend for DualShock4Backend {
     fn rumble(&self, strong: f32, weak: f32, millis: u32) {
-        let (large, small) = (motor_level(strong), motor_level(weak));
-        let until = if (large, small) == (0, 0) {
-            0
-        } else {
-            now_millis() + u64::from(millis.max(1))
-        };
-        RUMBLE_UNTIL.store(until, std::sync::atomic::Ordering::Relaxed);
-        set_vibration(large, small);
+        self.rumble_seat(0, strong, weak, millis);
     }
 
     fn poll(&self) -> Option<(PadState, Option<String>)> {
-        let until = RUMBLE_UNTIL.load(std::sync::atomic::Ordering::Relaxed);
-        if until != 0 && now_millis() >= until {
-            RUMBLE_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
-            set_vibration(0, 0);
-        }
-        #[cfg(target_vendor = "sony")]
-        {
-            let handle = ensure_pad_open();
-            if handle < 0 {
-                return None;
-            }
-            let mut raw = RawPs4PadState {
-                lx: 128,
-                ly: 128,
-                rx: 128,
-                ry: 128,
-                ..Default::default()
-            };
-            let rc = unsafe { horizon_ps4_pad_read(handle, &mut raw) };
-            if rc == 0 && raw.connected != 0 {
-                let held = raw.buttons & !ORBIS_PAD_INTERCEPTED != 0;
-                let state = match keyboard::takes_pad(held) {
-                    true => PadState::default(),
-                    false => map_raw_pad_state(&raw),
-                };
-                return Some((
-                    state,
-                    Some("Sony DualShock 4 (ScePad)".to_owned()),
-                ));
-            }
-            None
-        }
-        #[cfg(not(target_vendor = "sony"))]
-        {
-            None
-        }
+        self.poll_seat(0)
     }
 
     fn log_adopted(&self, name: Option<&str>) {
@@ -223,6 +208,74 @@ impl gamepad::fallback::FallbackBackend for DualShock4Backend {
             "Horizon-PS4: adopted native DualShock 4 controller ({})",
             name.unwrap_or("ScePad")
         );
+    }
+
+    fn seats(&self) -> usize {
+        SEATS
+    }
+
+    fn poll_seat(&self, seat: usize) -> Option<(PadState, Option<String>)> {
+        #[cfg(target_vendor = "sony")]
+        {
+            if seat >= SEATS {
+                return None;
+            }
+            // A rumble this seat's poll didn't start stops on time.
+            if let Some(until) = RUMBLE_UNTIL.get(seat) {
+                let until = until.load(std::sync::atomic::Ordering::Relaxed);
+                if until != 0 && now_millis() >= until {
+                    RUMBLE_UNTIL[seat].store(0, std::sync::atomic::Ordering::Relaxed);
+                    set_vibration_seat(seat, 0, 0);
+                }
+            }
+            // Every pad the console will give, asked for again as pads come and go.
+            ensure_pads_open();
+            let mut raw = RawPs4PadState {
+                lx: 128,
+                ly: 128,
+                rx: 128,
+                ry: 128,
+                ..Default::default()
+            };
+            let rc = unsafe { horizon_ps4_pad_read_slot(seat as i32, &mut raw) };
+            if rc == 0 && raw.connected != 0 {
+                // The seat's lightbar says whose pad it is, written once per pad.
+                if !LIGHTED[seat].swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let (r, g, b) = SEAT_LIGHTS[seat];
+                    let _ = unsafe { horizon_ps4_pad_set_lightbar_slot(seat as i32, r, g, b) };
+                }
+                let held = raw.buttons & !ORBIS_PAD_INTERCEPTED != 0;
+                let state = match keyboard::takes_pad(seat == 0 && held) {
+                    true => PadState::default(),
+                    false => map_raw_pad_state(&raw),
+                };
+                return Some((
+                    state,
+                    Some(format!("Sony DualShock 4 (ScePad seat {})", seat + 1)),
+                ));
+            }
+            LIGHTED[seat].store(false, std::sync::atomic::Ordering::Relaxed);
+            None
+        }
+        #[cfg(not(target_vendor = "sony"))]
+        {
+            let _ = seat;
+            None
+        }
+    }
+
+    fn rumble_seat(&self, seat: usize, strong: f32, weak: f32, millis: u32) {
+        let (large, small) = (motor_level(strong), motor_level(weak));
+        let stop = (large, small) == (0, 0);
+        let until = if stop {
+            0
+        } else {
+            now_millis() + u64::from(millis.max(1))
+        };
+        RUMBLE_UNTIL
+            .get(seat)
+            .map(|until_slot| until_slot.store(until, std::sync::atomic::Ordering::Relaxed));
+        set_vibration_seat(seat, large, small);
     }
 }
 
@@ -240,6 +293,15 @@ fn ensure_pad_open() -> i32 {
         let _ = unsafe { horizon_ps4_pad_set_lightbar(opened, 45, 110, 245) };
     }
     opened
+}
+
+/// Open every pad the console will give the game, one per seat, and keep asking for the ones
+/// that are away: the shim asks again every couple of seconds, so a pad turned on later gets
+/// its seat (and its lightbar colour) without a restart.
+#[cfg(target_vendor = "sony")]
+fn ensure_pads_open() {
+    let uid = USER_ID.load(Ordering::Relaxed);
+    let _ = unsafe { horizon_ps4_pads_open(uid) };
 }
 
 /// Before `main`: what the game prints goes to `/data/horizon/logs/game.txt` and onto the screen,
@@ -266,6 +328,7 @@ pub fn init() {
             }
             USER_ID.store(uid, Ordering::Relaxed);
             let _ = ensure_pad_open();
+            ensure_pads_open();
             let _ = pcm_sink::register(&SCE_AUDIO_OUT);
         }
         let _ = now_millis();
@@ -274,33 +337,44 @@ pub fn init() {
     });
 }
 
-/// Set DualShock 4 vibration motor intensities (`0..=255`).
+/// Set DualShock 4 vibration motor intensities (`0..=255`) of seat 0, the pad the game itself
+/// reads (`set_vibration_seat` for the others).
 pub fn set_vibration(large_motor: u8, small_motor: u8) {
+    set_vibration_seat(0, large_motor, small_motor);
+}
+
+/// Set a seat's DualShock 4 vibration motor intensities (`0..=255`).
+pub fn set_vibration_seat(seat: usize, large_motor: u8, small_motor: u8) {
     #[cfg(target_vendor = "sony")]
     {
-        let handle = ensure_pad_open();
-        if handle >= 0 {
-            let _ = unsafe { horizon_ps4_pad_set_vibration(handle, large_motor, small_motor) };
+        if seat < SEATS {
+            let _ = unsafe {
+                horizon_ps4_pad_set_vibration_slot(seat as i32, large_motor, small_motor)
+            };
         }
     }
     #[cfg(not(target_vendor = "sony"))]
     {
-        let _ = (large_motor, small_motor);
+        let _ = (seat, large_motor, small_motor);
     }
 }
 
-/// Set DualShock 4 RGB lightbar color (`0..=255`).
+/// Set DualShock 4 RGB lightbar color (`0..=255`) of seat 0.
 pub fn set_lightbar(r: u8, g: u8, b: u8) {
+    set_lightbar_seat(0, r, g, b);
+}
+
+/// Set a seat's DualShock 4 RGB lightbar color (`0..=255`).
+pub fn set_lightbar_seat(seat: usize, r: u8, g: u8, b: u8) {
     #[cfg(target_vendor = "sony")]
     {
-        let handle = ensure_pad_open();
-        if handle >= 0 {
-            let _ = unsafe { horizon_ps4_pad_set_lightbar(handle, r, g, b) };
+        if seat < SEATS {
+            let _ = unsafe { horizon_ps4_pad_set_lightbar_slot(seat as i32, r, g, b) };
         }
     }
     #[cfg(not(target_vendor = "sony"))]
     {
-        let _ = (r, g, b);
+        let _ = (seat, r, g, b);
     }
 }
 
