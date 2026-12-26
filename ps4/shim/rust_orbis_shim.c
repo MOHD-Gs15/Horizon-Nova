@@ -314,69 +314,157 @@ int horizon_ps4_early_init(int *out_user_id) {
     return 0;
 }
 
-// DualShock 4 pad bridge
+// DualShock 4 pad bridge — up to four seats, for split screen.
 // Both winit's event loop (touchpad pointer) and horizon-ps4 (the game's pad) ask for the pad;
-// a second scePadOpen for the same user fails, so the first handle is shared.
+// a second scePadOpen for the same user fails, so the first handle is shared. Seat 0 is that
+// pad: the old functions (`horizon_ps4_pad_*`) read it, so winit's touchpad pointer and the
+// game's single-pad path keep working. Seats 1..3 are the pads that join it for split screen:
+// one handle each, opened for whichever user is signed in (index 0..3 of each), and tried
+// again every few seconds, so a pad turned on later gets a seat too.
+#define PAD_SEATS 4
+// Pads that failed to open are asked for again after this long.
+#define PAD_RETRY_MS 2000
+
 static pthread_mutex_t g_pad_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_pad_user = -1;
-static int g_pad_handle = -1;
+static int g_pad_handle[PAD_SEATS] = {-1, -1, -1, -1};
+// Which user's pad each seat holds, and when its last open try was.
+static int g_pad_seat_user[PAD_SEATS];
+static uint64_t g_pad_seat_tried[PAD_SEATS];
+static int g_pad_initialized = 0;
 
 void horizon_ps4_log(const char *line);
 
 #define PAD_INVALID_HANDLE ((int)0x80920003)
 #define PAD_ALREADY_OPENED ((int)0x80920004)
 
-static int pad_try_open(int user_id, int *failure) {
-    int handle = scePadOpen(user_id, 0, 0, NULL);
-    if (handle == PAD_ALREADY_OPENED) handle = scePadGetHandle(user_id, 0, 0);
+static uint64_t now_millis(void) {
+    return (uint64_t)sceKernelGetProcessTime() / 1000;
+}
+
+static int pad_try_open(int user_id, int index, int *failure) {
+    int handle = scePadOpen(user_id, 0, index, NULL);
+    if (handle == PAD_ALREADY_OPENED) handle = scePadGetHandle(user_id, 0, index);
     if (handle < 0) *failure = handle;
     return handle;
 }
 
-// The pad of `user_id`, or else of whoever is in front of the console or signed in. It is asked
-// for on every frame until it opens, so a failure is logged only when it is a new one.
+// The users a seat's pad may belong to, starting with the given one. Count how many were put.
+static int pad_users(int user_id, int *users) {
+    int count = 0;
+    users[count++] = user_id;
+    int foreground = -1;
+    if (sceUserServiceGetForegroundUser(&foreground) == 0) users[count++] = foreground;
+    OrbisUserServiceLoginUserIdList list;
+    if (sceUserServiceGetLoginUserIdList(&list) == 0) {
+        for (int i = 0; i < ORBIS_USER_SERVICE_MAX_LOGIN_USERS; ++i) {
+            users[count++] = list.userId[i];
+        }
+    }
+    return count;
+}
+
+// Whether a handle the users' lists gave is one a seat holds already. scePadOpen hands the same
+// handle out for a pad that is open, which would give one pad two seats.
+static int pad_taken(int handle) {
+    for (int seat = 0; seat < PAD_SEATS; ++seat) {
+        if (g_pad_handle[seat] == handle && handle >= 0) return 1;
+    }
+    return 0;
+}
+
+// Fills seat 0: the pad of `user_id`, or else of whoever is signed in. It is asked for on every
+// call until it opens, so a failure is logged only when it is a new one. The other seats are
+// the pads that join it (below).
 int horizon_ps4_pad_open(int user_id) {
     pthread_mutex_lock(&g_pad_lock);
-    if (g_pad_handle < 0) {
-        static int init_result = 0, initialized = 0, logged = 0;
-        if (!initialized) {
-            init_result = scePadInit();
-            initialized = 1;
-        }
+    if (!g_pad_initialized) {
+        scePadInit();
+        g_pad_initialized = 1;
+    }
+    if (g_pad_handle[0] < 0) {
+        static int logged = 0;
         int users[2 + ORBIS_USER_SERVICE_MAX_LOGIN_USERS];
-        int count = 0, foreground = -1, failure = 0;
-        users[count++] = user_id;
-        if (sceUserServiceGetForegroundUser(&foreground) == 0) users[count++] = foreground;
-        OrbisUserServiceLoginUserIdList list;
-        if (sceUserServiceGetLoginUserIdList(&list) == 0) {
-            for (int i = 0; i < ORBIS_USER_SERVICE_MAX_LOGIN_USERS; ++i) {
-                users[count++] = list.userId[i];
-            }
-        }
-        for (int i = 0; i < count && g_pad_handle < 0; ++i) {
+        int count = pad_users(user_id, users), failure = 0;
+        for (int i = 0; i < count && g_pad_handle[0] < 0; ++i) {
             if (users[i] < 0) continue;
-            int handle = pad_try_open(users[i], &failure);
+            int handle = pad_try_open(users[i], 0, &failure);
             if (handle >= 0) {
-                g_pad_handle = handle;
-                g_pad_user = users[i];
+                g_pad_handle[0] = handle;
+                g_pad_seat_user[0] = users[i];
             }
         }
-        int result = g_pad_handle >= 0 ? 1 : failure;
+        int result = g_pad_handle[0] >= 0 ? 1 : failure;
         if (result != logged) {
             char line[160];
             logged = result;
             // No user's number: it stays in a log that players share.
             snprintf(line, sizeof(line),
-                     "controller: %s (init %x, open %x, handle %d, %s user)",
-                     g_pad_handle >= 0 ? "opened" : "could not be opened", (unsigned)init_result,
-                     (unsigned)failure, g_pad_handle,
-                     g_pad_user == user_id ? "the starting" : "another");
+                     "controller: %s (open %x, handle %d, %s user)",
+                     g_pad_handle[0] >= 0 ? "opened" : "could not be opened",
+                     (unsigned)failure, g_pad_handle[0],
+                     g_pad_seat_user[0] == user_id ? "the starting" : "another");
             horizon_ps4_log(line);
         }
     }
-    int result = g_pad_handle;
+    int result = g_pad_handle[0];
     pthread_mutex_unlock(&g_pad_lock);
     return result;
+}
+
+// Opens every pad the console will give the game: seat 0 first (`horizon_ps4_pad_open`), then
+// one seat per further pad, tried for each user at each index, until no more answer. Pads that
+// answer nothing are asked again every PAD_RETRY_MS. How many seats hold a pad.
+int horizon_ps4_pads_open(int user_id) {
+    (void)horizon_ps4_pad_open(user_id);
+    pthread_mutex_lock(&g_pad_lock);
+    uint64_t now = now_millis();
+    int users[2 + ORBIS_USER_SERVICE_MAX_LOGIN_USERS];
+    int count = pad_users(user_id, users);
+    int failure = 0;
+    for (int seat = 1; seat < PAD_SEATS; ++seat) {
+        if (g_pad_handle[seat] >= 0) continue;
+        // A pad that answered nothing is asked again after PAD_RETRY_MS; 0 means never asked.
+        if (g_pad_seat_tried[seat] != 0 && now - g_pad_seat_tried[seat] < PAD_RETRY_MS) {
+            continue;
+        }
+        g_pad_seat_tried[seat] = now != 0 ? now : 1;
+        for (int i = 0; i < count && g_pad_handle[seat] < 0; ++i) {
+            if (users[i] < 0) continue;
+            for (int index = 0; index < PAD_SEATS; ++index) {
+                int handle = pad_try_open(users[i], index, &failure);
+                if (handle < 0) continue;
+                // A pad another seat holds: this index is taken, but the same user's others
+                // may hold a pad of their own, so the later indexes are still worth asking.
+                if (!pad_taken(handle)) {
+                    g_pad_handle[seat] = handle;
+                    g_pad_seat_user[seat] = users[i];
+                    break;
+                }
+            }
+        }
+        if (g_pad_handle[seat] >= 0) {
+            char line[96];
+            snprintf(line, sizeof(line), "controller: seat %d opened (handle %d)", seat,
+                     g_pad_handle[seat]);
+            horizon_ps4_log(line);
+        }
+    }
+    int filled = 0;
+    for (int seat = 0; seat < PAD_SEATS; ++seat) {
+        filled += g_pad_handle[seat] >= 0;
+    }
+    pthread_mutex_unlock(&g_pad_lock);
+    return filled;
+}
+
+// The handle a seat holds, -1 when it has no pad.
+int horizon_ps4_pad_slot(int slot) {
+    if (slot < 0 || slot >= PAD_SEATS) return -1;
+    pthread_mutex_lock(&g_pad_lock);
+    int handle = g_pad_handle[slot];
+    pthread_mutex_unlock(&g_pad_lock);
+    return handle;
 }
 
 typedef struct HorizonPs4PadState {
@@ -400,8 +488,8 @@ int horizon_ps4_pad_read(int handle, HorizonPs4PadState *out) {
     char line[160];
     OrbisPadData data;
     memset(&data, 0, sizeof(data));
-    // The shared handle, which may be newer than the caller's.
-    int rc = g_pad_handle < 0 ? PAD_INVALID_HANDLE : scePadReadState(g_pad_handle, &data);
+    // Seat 0's shared handle, which may be newer than the caller's.
+    int rc = g_pad_handle[0] < 0 ? PAD_INVALID_HANDLE : scePadReadState(g_pad_handle[0], &data);
     if (rc != logged_result || data.connected != logged_connected) {
         logged_result = rc;
         logged_connected = data.connected;
@@ -413,7 +501,7 @@ int horizon_ps4_pad_read(int handle, HorizonPs4PadState *out) {
     }
     if (rc == PAD_INVALID_HANDLE) {
         pthread_mutex_lock(&g_pad_lock);
-        g_pad_handle = -1;
+        g_pad_handle[0] = -1;
         pthread_mutex_unlock(&g_pad_lock);
         horizon_ps4_pad_open(g_pad_user);
     }
@@ -442,12 +530,53 @@ int horizon_ps4_pad_read(int handle, HorizonPs4PadState *out) {
     return 0;
 }
 
+// The seat's state, as `horizon_ps4_pad_read` gives seat 0's: its own handle, and on an
+// invalid one the seat is emptied, so `horizon_ps4_pads_open` asks for its pad again.
+int horizon_ps4_pad_read_slot(int slot, HorizonPs4PadState *out) {
+    if (!out) return -1;
+    pthread_mutex_lock(&g_pad_lock);
+    int handle = slot >= 0 && slot < PAD_SEATS ? g_pad_handle[slot] : -1;
+    pthread_mutex_unlock(&g_pad_lock);
+    if (handle < 0) return PAD_INVALID_HANDLE;
+    OrbisPadData data;
+    memset(&data, 0, sizeof(data));
+    int rc = scePadReadState(handle, &data);
+    if (rc == PAD_INVALID_HANDLE || rc == PAD_ALREADY_OPENED) {
+        pthread_mutex_lock(&g_pad_lock);
+        g_pad_handle[slot] = -1;
+        pthread_mutex_unlock(&g_pad_lock);
+        return rc;
+    }
+    if (rc < 0) return rc;
+    out->buttons      = data.buttons;
+    out->lx           = data.leftStick.x;
+    out->ly           = data.leftStick.y;
+    out->rx           = data.rightStick.x;
+    out->ry           = data.rightStick.y;
+    out->l2           = data.analogButtons.l2;
+    out->r2           = data.analogButtons.r2;
+    out->touch_points = data.touch.fingers;
+    if (data.touch.fingers > 0) {
+        out->touch_x  = data.touch.touch[0].x;
+        out->touch_y  = data.touch.touch[0].y;
+    }
+    out->connected    = data.connected || (data.buttons & 0x7fffffff) != 0;
+    return 0;
+}
+
 int horizon_ps4_pad_set_vibration(int handle, uint8_t large_motor, uint8_t small_motor) {
     if (handle < 0) return -1;
     OrbisPadVibeParam vibe;
     vibe.lgMotor = large_motor;
     vibe.smMotor = small_motor;
     return scePadSetVibration(handle, &vibe);
+}
+
+// The seat's motors, as `horizon_ps4_pad_set_vibration` drives seat 0's handle.
+int horizon_ps4_pad_set_vibration_slot(int slot, uint8_t large_motor, uint8_t small_motor) {
+    int handle = horizon_ps4_pad_slot(slot);
+    if (handle < 0) return -1;
+    return horizon_ps4_pad_set_vibration(handle, large_motor, small_motor);
 }
 
 // The system's on-screen keyboard. Its texts are UTF-16, whatever wchar_t is here.
@@ -539,6 +668,14 @@ int horizon_ps4_pad_set_lightbar(int handle, uint8_t r, uint8_t g, uint8_t b) {
     col.b = b;
     col.a = 255;
     return scePadSetLightBar(handle, &col);
+}
+
+// The seat's lightbar, as `horizon_ps4_pad_set_lightbar` drives seat 0's handle: split screen
+// gives each seat its own colour, so a player finds their pad.
+int horizon_ps4_pad_set_lightbar_slot(int slot, uint8_t r, uint8_t g, uint8_t b) {
+    int handle = horizon_ps4_pad_slot(slot);
+    if (handle < 0) return -1;
+    return horizon_ps4_pad_set_lightbar(handle, r, g, b);
 }
 
 // SceAudioOut 48 kHz 16-bit stereo PCM output bridge
