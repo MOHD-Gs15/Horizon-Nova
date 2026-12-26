@@ -71,6 +71,14 @@ pub(super) struct Pads {
     /// How many presses `pad_log_presses` has logged.
     #[cfg(not(feature = "controllers"))]
     presses_logged: u8,
+    /// Split screen's router holds the pads: this game reads none itself, as when gilrs' reader
+    /// is borrowed on a desktop.
+    #[cfg(not(feature = "controllers"))]
+    routed: bool,
+    /// The vibrations this game's players asked for while the router held its pads, for
+    /// `PadRouter::play_rumbles` to play on the pad of the player whose turn it was.
+    #[cfg(not(feature = "controllers"))]
+    routed_rumbles: Vec<gamepad::Pulse>,
     /// The virtual pad of `horizon-ctl pad`.
     injected: PadState,
     /// The virtual pad was in use at the last poll.
@@ -223,6 +231,7 @@ enum Connection {
 
 /// What a controller did since the last frame.
 #[cfg_attr(not(feature = "controllers"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::game) enum PadEvent {
     Press(PadId, Button),
     /// Disconnected (out of battery, unplugged, out of range).
@@ -261,16 +270,35 @@ impl<Id: Copy + Eq> Played<Id> {
 }
 
 /// A build without the `controllers` feature: uses the registered platform fallback pad backend
-/// (e.g. `horizon-ps4`'s DualShock 4 `ScePad` reader on Orbis OS) when present, else virtual pad only.
+/// (e.g. `horizon-ps4`'s DualShock 4 `ScePad` reader on Orbis OS) when present, else virtual pad
+/// only. The backend's seats are the split-screen pads: one player per seat, read by the
+/// `PadRouter` below the way the gilrs router reads every player's pad on a desktop.
 #[cfg(not(feature = "controllers"))]
 mod hardware {
-    use super::{super::Game, Pads};
+    use super::{super::Game, Pads, PadEvent};
     use horizon_client::controller_ui::Device;
-    use horizon_client::gamepad::{self, GlyphStyle, PadState, Pulse, Rumble};
+    use horizon_client::gamepad::{self, Button, GlyphStyle, PadState, Pulse, Rumble};
     use serde_json::{Value, json};
+
+    /// The furthest each of a pad's sticks leant since the last `events`, as the gilrs router
+    /// keeps them: a peak is the whole stick position that reached furthest, not its absolute
+    /// parts.
+    fn keep_peaks(peaks: &mut [[f32; 2]; 2], sticks: [[f32; 2]; 2]) {
+        use horizon_client_input::radial::stick_length;
+        for (peak, stick) in peaks.iter_mut().zip(sticks) {
+            if stick_length(stick) > stick_length(*peak) {
+                *peak = stick;
+            }
+        }
+    }
 
     impl Pads {
         pub(super) fn read(&mut self) -> PadState {
+            if self.routed {
+                // Split screen's router holds the pads: this game reads none itself, as when
+                // gilrs' reader is borrowed on a desktop.
+                return PadState::default();
+            }
             if let Some(backend) = gamepad::fallback::backend()
                 && let Some((state, name)) = backend.poll()
             {
@@ -290,57 +318,244 @@ mod hardware {
             self.device = None;
             PadState::default()
         }
-        pub(in crate::game) fn release_hardware(&mut self) {}
+        pub(in crate::game) fn release_hardware(&mut self) {
+            // The router becomes the one reader, as with gilrs; `hand_back` gives them back.
+            self.routed = true;
+            self.device = None;
+        }
         pub(super) fn active(&self) -> Option<PadId> {
             self.device.as_ref().map(|_| 0)
         }
     }
 
     pub(in crate::game) type PadId = usize;
+
+    /// One seat's pad as the router last read it.
+    struct Seat {
+        /// Its last state; `None` until a pad is in the seat.
+        state: Option<PadState>,
+        /// What the backend calls the pad, for prompts and `pad status`.
+        name: Option<String>,
+        /// The furthest its sticks leant since the last `events` (`Pads::peaks`).
+        peaks: [[f32; 2]; 2],
+        /// What its events passed through since the last `events` (`Pads::seen`).
+        seen: gamepad::Seen,
+    }
+
+    /// The split-screen reader over the fallback backend's seats: one seat per pad, a player a
+    /// seat, as the gilrs router reads the pads it lists on a desktop.
     #[derive(Default)]
-    pub(in crate::game) struct PadRouter {}
+    pub(in crate::game) struct PadRouter {
+        seats: Vec<Seat>,
+        started: bool,
+    }
+
     impl PadRouter {
-        pub(in crate::game) fn adopt(&mut self, _: &mut Pads) -> Option<PadId> {
-            None
+        /// The first read of the seats, so a pad already in one is there when `adopt` asks.
+        fn poll(&mut self) {
+            let Some(backend) = gamepad::fallback::backend() else {
+                return;
+            };
+            self.poll_with(backend);
         }
-        pub(in crate::game) fn hand_back(&mut self, _: &mut Pads, _: Option<PadId>) {}
-        pub(in crate::game) fn events(&mut self) -> Vec<super::PadEvent> {
-            Vec::new()
+
+        /// [`Self::poll`] over a given backend, so its reading is testable without a
+        /// registered one.
+        fn poll_with(&mut self, backend: &dyn gamepad::fallback::FallbackBackend) {
+            let count = backend.seats();
+            while self.seats.len() < count {
+                self.seats.push(Seat {
+                    state: None,
+                    name: None,
+                    peaks: [[0.0; 2]; 2],
+                    seen: gamepad::Seen::default(),
+                });
+            }
+            self.seats.truncate(count);
+            for (id, seat) in self.seats.iter_mut().enumerate() {
+                if let Some((state, name)) = backend.poll_seat(id) {
+                    seat.peaks = [[0.0; 2]; 2];
+                    keep_peaks(&mut seat.peaks, [state.left, state.right]);
+                    seat.seen.see(&state);
+                    seat.name = name;
+                    seat.state = Some(state);
+                } else {
+                    seat.seen = gamepad::Seen::broken();
+                    seat.state = None;
+                }
+            }
         }
-        pub(in crate::game) fn device(
-            &self,
-            _: PadId,
-        ) -> Option<horizon_client::controller_ui::Device> {
-            None
+
+        fn connected(&self, id: PadId) -> bool {
+            self.seats.get(id).is_some_and(|seat| seat.state.is_some())
+        }
+
+        pub(in crate::game) fn adopt(&mut self, pads: &mut Pads) -> Option<PadId> {
+            if self.started {
+                return None;
+            }
+            self.started = true;
+            // The router takes the pads, as it takes Pads' gilrs reader on a desktop: while it
+            // holds them, this game's own `read` sees none, and its input comes by `feed_from`.
+            pads.routed = true;
+            self.poll();
+            // P1's pad: the one it plays with, seat 0 on a console (the starting user's pad
+            // opens first). None without one in it: it is offered to join, or to drive P1.
+            pads.played.pad().filter(|&id| self.connected(id))
+        }
+
+        pub(in crate::game) fn hand_back(&mut self, pads: &mut Pads, owner: Option<PadId>) {
+            pads.routed = false;
+            // The device it played with, before the seats go: its own `read` re-derives the
+            // rest on the next poll.
+            pads.device = owner.and_then(|id| self.device(id));
+            self.seats.clear();
+            self.started = false;
+        }
+
+        pub(in crate::game) fn events(&mut self) -> Vec<PadEvent> {
+            let Some(backend) = gamepad::fallback::backend() else {
+                return Vec::new();
+            };
+            self.events_with(backend)
+        }
+
+        /// [`Self::events`] over a given backend, so its reading is testable without a
+        /// registered one.
+        fn events_with(&mut self, backend: &dyn gamepad::fallback::FallbackBackend) -> Vec<PadEvent> {
+            let count = backend.seats();
+            while self.seats.len() < count {
+                self.seats.push(Seat {
+                    state: None,
+                    name: None,
+                    peaks: [[0.0; 2]; 2],
+                    seen: gamepad::Seen::default(),
+                });
+            }
+            self.seats.truncate(count);
+            let mut events = Vec::new();
+            for (id, seat) in self.seats.iter_mut().enumerate() {
+                let polled = backend.poll_seat(id);
+                match (&seat.state, &polled) {
+                    (Some(was), Some((is, name))) => {
+                        // A press the pad held from before isn't its player's doing: only an
+                        // edge that goes down this frame is a press — the join press included.
+                        for button in Button::ALL {
+                            let (was, now) = (was.held(button), is.held(button));
+                            if now && !was {
+                                events.push(PadEvent::Press(id, button));
+                            }
+                        }
+                        keep_peaks(&mut seat.peaks, [is.left, is.right]);
+                        seat.seen.see(is);
+                        seat.name = name.clone();
+                    }
+                    (None, Some((is, name))) => {
+                        log::info!(
+                            "Controller connected: {}",
+                            name.as_deref().unwrap_or("a controller")
+                        );
+                        seat.name = name.clone();
+                        keep_peaks(&mut seat.peaks, [is.left, is.right]);
+                        seat.seen.see(is);
+                        events.push(PadEvent::Back(id));
+                    }
+                    (Some(_), None) => {
+                        log::info!(
+                            "Controller disconnected: {}",
+                            seat.name.as_deref().unwrap_or("a controller")
+                        );
+                        seat.name = None;
+                        seat.peaks = [[0.0; 2]; 2];
+                        seat.seen = gamepad::Seen::broken();
+                        events.push(PadEvent::Gone(id));
+                    }
+                    (None, None) => {}
+                }
+                seat.state = polled.map(|(state, _)| state);
+            }
+            events
+        }
+
+        pub(in crate::game) fn device(&self, id: PadId) -> Option<Device> {
+            self.connected(id).then(|| Device {
+                name: self
+                    .seats
+                    .get(id)
+                    .and_then(|seat| seat.name.clone())
+                    .unwrap_or_else(|| "A controller".to_owned()),
+                vendor: None,
+                product: None,
+            })
         }
         pub(in crate::game) fn lend_output(&mut self, _: &mut Pads, _: PadId) {}
         pub(in crate::game) fn reclaim_output(&mut self, _: &mut Pads) {}
         pub(in crate::game) fn play_rumbles(
             &mut self,
-            _: &mut Pads,
-            _: Option<PadId>,
+            pads: &mut Pads,
+            id: Option<PadId>,
             _: bool,
             _: bool,
         ) {
+            let Some(backend) = gamepad::fallback::backend() else {
+                // The queue goes with it, as the gilrs router's does: no pad, nothing kept.
+                let _ = std::mem::take(&mut pads.routed_rumbles);
+                return;
+            };
+            self.play_rumbles_with(pads, id, backend);
         }
-        pub(in crate::game) fn report_status(&self, _: &mut Pads, _: Option<PadId>) {}
-        pub(in crate::game) fn uuid(&self, _: PadId) -> [u8; 16] {
-            [0; 16]
+
+        /// [`Self::play_rumbles`] over a given backend, so its playing is testable without a
+        /// registered one: what the player's own game asked for while the router held its pads,
+        /// played on its own seat's pad.
+        fn play_rumbles_with(
+            &mut self,
+            pads: &mut Pads,
+            id: Option<PadId>,
+            backend: &dyn gamepad::fallback::FallbackBackend,
+        ) {
+            let pulses = std::mem::take(&mut pads.routed_rumbles);
+            if let Some(id) = id {
+                for pulse in pulses {
+                    backend.rumble_seat(id, pulse.strong, pulse.weak, pulse.millis);
+                }
+            }
         }
-        pub(in crate::game) fn state(&self, _: PadId) -> PadState {
-            PadState::default()
+        pub(in crate::game) fn report_status(&mut self, _: &mut Pads, _: Option<PadId>) {}
+        pub(in crate::game) fn uuid(&self, id: PadId) -> [u8; 16] {
+            // A console's seat is its pad's identity: the pad that joins as P2 is the one the
+            // console put there, and back in its seat it is recognised again.
+            let mut uuid = [0u8; 16];
+            if let Some(byte) = uuid.first_mut() {
+                *byte = id as u8;
+            }
+            uuid
         }
-        pub(in crate::game) fn peaks(&self, _: PadId) -> [[f32; 2]; 2] {
-            [[0.0; 2]; 2]
+        pub(in crate::game) fn state(&self, id: PadId) -> PadState {
+            self.seats
+                .get(id)
+                .and_then(|seat| seat.state)
+                .unwrap_or_default()
         }
-        pub(in crate::game) fn seen(&self, _: PadId) -> horizon_client::gamepad::Seen {
-            Default::default()
+        pub(in crate::game) fn peaks(&self, id: PadId) -> [[f32; 2]; 2] {
+            self.seats
+                .get(id)
+                .map_or([[0.0; 2]; 2], |seat| seat.peaks)
         }
-        pub(in crate::game) fn name(&self, _: PadId) -> String {
-            String::new()
+        pub(in crate::game) fn seen(&self, id: PadId) -> gamepad::Seen {
+            self.seats
+                .get(id)
+                .map_or_else(gamepad::Seen::default, |seat| seat.seen.clone())
         }
-        pub(in crate::game) fn style(&self, _: PadId) -> horizon_client::gamepad::GlyphStyle {
-            horizon_client::gamepad::GlyphStyle::Auto
+        pub(in crate::game) fn name(&self, id: PadId) -> String {
+            self.seats
+                .get(id)
+                .and_then(|seat| seat.name.clone())
+                .unwrap_or_else(|| "A controller".into())
+        }
+        pub(in crate::game) fn style(&self, id: PadId) -> GlyphStyle {
+            let _ = id;
+            GlyphStyle::PlayStation
         }
     }
 
@@ -373,10 +588,15 @@ mod hardware {
         }
         pub(super) fn pad_vibrate(&mut self, _why: Rumble, pulse: Pulse) {
             // `pad_rumble` has checked that vibration is on.
+            let controller = &self.settings.controller;
+            let pulse = pulse.scaled(controller.vibration_strength, controller.impulse_strength);
+            if self.pad.feed.is_some() {
+                // Splitscreen's router holds the reader and plays this on the player's own pad
+                // after its turn, as it does for gilrs' pads.
+                self.pad.routed_rumbles.push(pulse);
+                return;
+            }
             if let Some(backend) = gamepad::fallback::backend() {
-                let controller = &self.settings.controller;
-                let pulse =
-                    pulse.scaled(controller.vibration_strength, controller.impulse_strength);
                 backend.rumble(pulse.strong, pulse.weak, pulse.millis);
             }
         }
@@ -389,6 +609,133 @@ mod hardware {
                     "mapping_source": "fallback"
                 })])
             })
+        }
+    }
+
+    #[cfg(test)]
+    mod router_tests {
+        use super::*;
+
+        /// A backend whose seats say what a test wants: which seats hold a pad, and whether
+        /// that pad's South button is down this poll.
+        struct Mock {
+            down: [bool; 4],
+            gone: [bool; 4],
+            rumbles: std::sync::Mutex<Vec<(usize, f32)>>,
+        }
+
+        impl Mock {
+            fn new() -> Self {
+                Self {
+                    down: [false; 4],
+                    gone: [true; 4],
+                    rumbles: std::sync::Mutex::new(Vec::new()),
+                }
+            }
+        }
+
+        impl gamepad::fallback::FallbackBackend for Mock {
+            fn poll(&self) -> Option<(PadState, Option<String>)> {
+                self.poll_seat(0)
+            }
+            fn log_adopted(&self, _: Option<&str>) {}
+            fn seats(&self) -> usize {
+                4
+            }
+            fn poll_seat(&self, seat: usize) -> Option<(PadState, Option<String>)> {
+                if seat >= 4 || self.gone[seat] {
+                    return None;
+                }
+                let mut state = PadState::default();
+                if self.down[seat] {
+                    state.set(Button::South, true);
+                }
+                Some((
+                    state,
+                    Some(format!("pad {}", seat + 1)),
+                ))
+            }
+            fn rumble_seat(&self, seat: usize, strong: f32, _: f32, _: u32) {
+                self.rumbles.lock().unwrap().push((seat, strong));
+            }
+        }
+
+        /// A pad that comes answers `Back`, its press is a press of its own seat, and its
+        /// going is a `Gone` — the split-screen runtime's join, act and wait.
+        #[test]
+        fn a_second_pad_comes_presses_and_goes_by_its_own_seat() {
+            let backend = Mock::new();
+            backend.gone = [false, false, true, true];
+            let mut router = PadRouter::default();
+            // The first read, as `adopt` does: both pads already there, no events yet.
+            router.poll_with(&backend);
+            assert!(router.connected(0) && router.connected(1));
+            assert!(!router.connected(2));
+
+            // A pad that arrives later: seat 2 says hello.
+            backend.gone[2] = false;
+            let events = router.events_with(&backend);
+            assert_eq!(events, vec![PadEvent::Back(2)]);
+
+            // Its player presses A: a press of seat 2, not of P1's seat 0.
+            backend.down[2] = true;
+            let events = router.events_with(&backend);
+            assert_eq!(events, vec![PadEvent::Press(2, Button::South)]);
+            backend.down[2] = false;
+            assert!(router.events_with(&backend).is_empty(), "a hold isn't more presses");
+
+            // A pad that goes: its seat empties and its player waits for another.
+            backend.gone[2] = true;
+            assert_eq!(router.events_with(&backend), vec![PadEvent::Gone(2)]);
+            assert!(!router.connected(2));
+        }
+
+        /// The seats are the pads' identities: a player's pad back in its seat is recognised,
+        /// another seat's never mistakes it.
+        #[test]
+        fn each_seat_has_its_own_identity() {
+            let backend = Mock::new();
+            backend.gone = [false; 4];
+            let mut router = PadRouter::default();
+            router.poll_with(&backend);
+            assert_ne!(router.uuid(0), router.uuid(1));
+            assert_eq!(router.uuid(0), router.uuid(0));
+            for id in 0..4 {
+                assert_eq!(router.name(id), format!("pad {}", id + 1));
+                assert!(router.state(id).buttons == 0);
+            }
+            assert_eq!(router.name(4), "A controller", "an empty seat is still named");
+        }
+
+        /// What a player's game asked for while the router held its pads plays on that
+        /// player's own pad, never on another's.
+        #[test]
+        fn a_queued_rumble_plays_on_its_own_seat_only() {
+            let backend = Mock::new();
+            backend.gone = [false; 4];
+            let mut router = PadRouter::default();
+            router.poll_with(&backend);
+            let mut pads = Pads::default();
+            pads.routed_rumbles.push(gamepad::Pulse {
+                strong: 0.7,
+                weak: 0.0,
+                triggers: [0.0; 2],
+                millis: 40,
+            });
+            router.play_rumbles_with(&mut pads, Some(2), &backend);
+            assert!(pads.routed_rumbles.is_empty(), "played, not kept");
+            assert_eq!(backend.rumbles.lock().unwrap().as_slice(), [(2, 0.7)]);
+
+            // A player without a pad drops its queue, as the gilrs router does.
+            pads.routed_rumbles.push(gamepad::Pulse {
+                strong: 0.5,
+                weak: 0.0,
+                triggers: [0.0; 2],
+                millis: 40,
+            });
+            router.play_rumbles_with(&mut pads, None, &backend);
+            assert!(pads.routed_rumbles.is_empty());
+            assert_eq!(backend.rumbles.lock().unwrap().len(), 1, "nothing more played");
         }
     }
 }
