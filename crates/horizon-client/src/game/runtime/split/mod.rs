@@ -321,6 +321,10 @@ impl<'a> Split<'a> {
     /// Where `HORIZON_SPLIT_WINDOWS` puts the player in `seat`: a window by number, or a new
     /// one filling a monitor.
     fn planned_window(&mut self, i: usize, seat: usize) {
+        // The console's single VideoOut: the plan has nowhere but Window 1 to put a seat.
+        if !windows::multi_windows() {
+            return;
+        }
         let Some(plan) = self.window_plan.get(seat - 1).cloned() else {
             return;
         };
