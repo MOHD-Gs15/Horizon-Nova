@@ -664,7 +664,7 @@ mod hardware {
         /// going is a `Gone` — the split-screen runtime's join, act and wait.
         #[test]
         fn a_second_pad_comes_presses_and_goes_by_its_own_seat() {
-            let backend = Mock::new();
+            let mut backend = Mock::new();
             backend.gone = [false, false, true, true];
             let mut router = PadRouter::default();
             // The first read, as `adopt` does: both pads already there, no events yet.
@@ -694,7 +694,7 @@ mod hardware {
         /// another seat's never mistakes it.
         #[test]
         fn each_seat_has_its_own_identity() {
-            let backend = Mock::new();
+            let mut backend = Mock::new();
             backend.gone = [false; 4];
             let mut router = PadRouter::default();
             router.poll_with(&backend);
@@ -711,7 +711,7 @@ mod hardware {
         /// player's own pad, never on another's.
         #[test]
         fn a_queued_rumble_plays_on_its_own_seat_only() {
-            let backend = Mock::new();
+            let mut backend = Mock::new();
             backend.gone = [false; 4];
             let mut router = PadRouter::default();
             router.poll_with(&backend);
