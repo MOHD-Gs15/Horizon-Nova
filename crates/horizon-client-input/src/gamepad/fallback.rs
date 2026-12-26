@@ -21,6 +21,22 @@ pub trait FallbackBackend: Sync {
     fn rumble(&self, strong: f32, weak: f32, millis: u32) {
         let _ = (strong, weak, millis);
     }
+    /// How many pads the backend reads, the first ([`Self::poll`]'s) included: split screen
+    /// seats one player per pad. The default keeps the trait's old shape: one pad.
+    fn seats(&self) -> usize {
+        1
+    }
+    /// The `seat`th pad's state and name, `None` when that seat has no pad; seat 0 is
+    /// [`Self::poll`]'s.
+    fn poll_seat(&self, seat: usize) -> Option<(PadState, Option<String>)> {
+        (seat == 0).then(|| self.poll()).flatten()
+    }
+    /// Drives the `seat`th pad's motors, as [`Self::rumble`] drives the first's.
+    fn rumble_seat(&self, seat: usize, strong: f32, weak: f32, millis: u32) {
+        if seat == 0 {
+            self.rumble(strong, weak, millis);
+        }
+    }
 }
 
 static BACKEND: Slot<dyn FallbackBackend> = Slot::new();
