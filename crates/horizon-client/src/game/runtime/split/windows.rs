@@ -97,6 +97,19 @@ pub(super) fn window_name(number: u8) -> String {
     horizon_client::lang::tr("horizon.splitscreen.setup.window", &[&number])
 }
 
+/// Whether a player can play anywhere but Window 1: a desktop has windows and monitors to
+/// fill, while the console presents the one window on its single VideoOut and the compositor
+/// lays the players' views out inside it — no other may even be attempted, for winit would
+/// hand one out, and both surfaces would present into the same output.
+pub(super) fn multi_windows() -> bool {
+    !cfg!(target_vendor = "sony")
+}
+
+/// The window a player is put in, as the platform's windows allow it.
+pub(super) fn windowed(number: u8, multi: bool) -> u8 {
+    if multi { number } else { 1 }
+}
+
 impl<'a> Split<'a> {
     /// The window player `i` chose, by number.
     pub(super) fn window_number(&self, i: usize) -> u8 {
@@ -107,6 +120,8 @@ impl<'a> Split<'a> {
     }
 
     pub(super) fn set_window(&mut self, i: usize, number: u8) {
+        // The console's single VideoOut: wherever a player is put, it plays in Window 1.
+        let number = windowed(number, multi_windows());
         match i {
             0 => self.p1_window = number,
             _ => self.guests[i - 1].window = number,
@@ -191,6 +206,10 @@ impl<'a> Split<'a> {
     /// both ways. A player alone in its window is at "New window" or its monitor's choice (its
     /// window is that), so the list stays the same as it steps.
     pub(super) fn choices(&self, i: usize) -> Vec<(String, Spot)> {
+        // The console's one window: a player's place in it is all there is to pick.
+        if !multi_windows() {
+            return vec![(window_name(1), Spot::Window(1))];
+        }
         let alone = self.alone(i);
         let mine = self.window_of(i);
         let mut open: Vec<u8> = (0..self.players())
@@ -487,7 +506,12 @@ impl<'a> Split<'a> {
         }
         self.forget_empty_windows();
         let monitors = self.monitors().to_vec();
-        let wanted: Vec<u8> = (0..self.players()).map(|i| self.window_of(i)).collect();
+        // Every player's window — pinned to Window 1 on the console, so no second one is
+        // even attempted (winit-orbis would hand it out, and both would present into the
+        // same VideoOut).
+        let wanted: Vec<u8> = (0..self.players())
+            .map(|i| windowed(self.window_of(i), multi_windows()))
+            .collect();
         let placements: std::collections::HashMap<u8, Placement> = self
             .windows
             .iter()
@@ -695,6 +719,27 @@ pub(super) fn presents(offscreen: bool) -> bool {
 /// can block or be throttled).
 pub(super) fn paced_surface(window1_shown: bool, surfaces: usize) -> usize {
     if window1_shown || surfaces < 2 { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod windowed_tests {
+    use super::{multi_windows, windowed};
+
+    #[test]
+    fn a_desktop_keeps_the_windows_asked_for() {
+        // This build: wherever the console's single VideoOut isn't compiled in.
+        assert!(multi_windows());
+        assert_eq!(windowed(3, true), 3);
+        assert_eq!(windowed(1, true), 1);
+    }
+
+    #[test]
+    fn the_console_puts_every_player_in_window_1() {
+        // One VideoOut: a new window or a monitor's is Window 1, and its players' views
+        // are laid out inside it.
+        assert_eq!(windowed(2, false), 1);
+        assert_eq!(windowed(1, false), 1);
+    }
 }
 
 #[cfg(test)]
