@@ -40,6 +40,16 @@ terms are changed by this fork.
    those player views onto viewports of the PS4's single VideoOut framebuffer, wires a
    second DualShock pad through the winit orbis backend, and runs an in-process world
    server with two loopback clients so both players share one console.
+   *Stage A done* (M3A): the PS4 C shim opens up to four pads (`rust_orbis_shim.c` — a
+   seat table with `horizon_ps4_pads_open` and per-seat read/vibration/lightbar; the old
+   single-pad functions stay on seat 0, so winit's touchpad path is untouched), the engine's
+   fallback pad trait grows optional per-seat methods with defaults that keep every other
+   platform's behavior (`horizon-client-input/src/gamepad/fallback.rs`), the PS4 backend
+   reads and rumbles four seats with one lightbar colour each
+   (`crates/horizon-ps4/src/lib.rs`), and the no-controllers build's pad router — an empty
+   stub upstream — becomes a real multi-pad `PadRouter` over those seats, with the engine's
+   own split-screen runtime (`split/pads.rs`, `owners`) unchanged
+   (`crates/horizon-client/src/game/interface/pad/mod.rs`).
 
 4. **Branding and distribution.**
    Releases of this fork are published from its own repository under the name
