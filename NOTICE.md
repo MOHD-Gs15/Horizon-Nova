@@ -60,6 +60,13 @@ terms are changed by this fork.
    behavior unchanged (`split/windows.rs`, `split/mod.rs`).
 
 4. **Branding and distribution.**
+   The project's icon is Horizon Nova's own: the masters in `docs/media/brand/`
+   (`icon.png` and the SVGs `make_masters.py` writes from it) replace Horizon's H, and
+   `cargo run -p xtask -- icons` renders them into every place the platforms use
+   (`packaging/icons/`, the game's window icon, the avatars). On the console,
+   `ps4/branding/make_logo.py` draws the same icon into the package's `icon0.png` and the
+   README's wordmark. The in-game loading overlay still draws Horizon's H
+   (`loading_mark.rs`), unchanged.
    Releases of this fork are published from its own repository under the name
    "Horizon Nova". Credit and thanks: the Horizon team (horizon-rust/horizon) and
    Comma-off (Horizon-on-PS4) made this possible.

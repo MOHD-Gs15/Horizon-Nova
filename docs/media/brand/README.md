@@ -1,18 +1,20 @@
-# Horizon's mark and icons
+# Horizon Nova's icon and icons
 
-**The mark.** An H whose crossbar is the horizon: the line runs edge to edge in Horizon's violet,
-the stems above it in full strength and their reflection below at a third. It is drawn on whole
-units of a 16-unit grid, so it is sharp at 16 px and holds at 1024 px. `docs/design-system.md`
-places it in the design system; `candidates/` keeps the two alternatives that were shown with it.
+**The icon (Horizon Nova's).** The tile Horizon Nova was drawn for: an H and an N, white on dark
+teal, with a mint facet and the orange bar — rounded transparent corners, 1024 px RGBA. `icon.png`
+is the raster itself; `make_masters.py` writes every SVG below around a copy of it (`python3
+docs/media/brand/make_masters.py`). Horizon's own H on the 16-unit grid stays described in
+`docs/design-system.md`; `candidates/` keeps the alternatives that were shown with it.
 
 ## Masters (edit these)
 
 | File | What |
 |------|------|
-| `icon.svg` | the app icon on the 16 grid: the full square with 22 % corners (Windows, Linux, favicons) |
+| `icon.png` | the icon itself (Windows, Linux, favicons) |
+| `icon.svg` | the same, as an SVG carrying `icon.png` so `xtask icons` renders it |
 | `icon-macos.svg` | the same tile on Apple's 1024 grid (824 px tile, 185 px corners, transparent margin) |
 | `avatar.svg` | full-bleed square for services that round or crop the image (GitHub, Discord) |
-| `mark.svg`, `mark-dark.svg` | the mark alone, for light and for dark backgrounds |
+| `mark.svg`, `mark-dark.svg` | the icon alone, for light and for dark backgrounds |
 | `social/card.html` | the GitHub social preview, as a page |
 
 ## Generated (don't edit)
