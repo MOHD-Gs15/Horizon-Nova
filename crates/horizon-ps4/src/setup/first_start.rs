@@ -289,6 +289,9 @@ pub(crate) fn describe(step: Option<&Step>) -> String {
             let percent = done * 100 / (*total).max(1);
             format!("Downloading: {percent}% ({} of {} MB)", done >> 20, total >> 20)
         }
+        Some(Step::Copying { done, total }) => {
+            format!("Copying from the USB drive: {} of {} MB", done >> 20, total >> 20)
+        }
         Some(Step::Assembling(done)) => {
             format!("Preparing the files: {:.0}%", done.clamp(0.0, 1.0) * 100.0)
         }

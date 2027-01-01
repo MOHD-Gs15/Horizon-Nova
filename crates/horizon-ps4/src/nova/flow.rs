@@ -20,9 +20,10 @@ pub fn enabled() -> bool {
 }
 
 /// Whether the game files may be fetched from Mojang's public servers, which the base
-/// port's own installer downloads from without any account. Off by default: NOTICE.md
-/// has this fork hand out nothing; the player brings their own copy over USB or FTP,
-/// or opts in here knowing they own the game.
+/// port's own installer downloads from without any account. The files page offers
+/// the download to everyone, and choosing it there is the opt-in NOTICE.md asks
+/// for, made by a player who knows they own the game; `HORIZON_NOVA_DOWNLOAD=1`
+/// makes Download the page's first choice instead of the check.
 pub fn download_allowed() -> bool {
     std::env::var("HORIZON_NOVA_DOWNLOAD").as_deref() == Ok("1")
 }
@@ -34,9 +35,18 @@ pub trait NameEntry {
     fn ask(&self, initial: &str) -> Option<String>;
 }
 
+/// The files-page menu row's marker: the chosen one is the one pointed at.
+fn row(choice: usize, at: usize, label: &str) -> String {
+    if choice == at {
+        format!(">  {label}")
+    } else {
+        format!("   {label}")
+    }
+}
+
 /// What the flows run on: the folders, the PS4 user whose profile it is, whether the
-/// game files are in place, and the base port's own installer for when this build may
-/// download them.
+/// game files are in place, and the base port's own installer and the USB copy for
+/// when they are not yet.
 pub struct Ctx<'a> {
     /// `/data/horizon` on the console (`crate::data_dir`).
     pub base: &'a Path,
@@ -47,7 +57,10 @@ pub struct Ctx<'a> {
     pub prepared: &'a (dyn Fn() -> bool + Sync),
     /// The base port's own installer (`crate::setup::install`).
     pub install: Install<'a>,
-    /// Whether [`download_allowed`] said so at this start.
+    /// The USB copy (`crate::setup::copy_prepared` on the drive's prepared folder).
+    pub copy: Install<'a>,
+    /// Whether [`download_allowed`] said so: Download is then the files page's first
+    /// choice.
     pub download_allowed: bool,
 }
 
@@ -226,6 +239,9 @@ impl Ctx<'_> {
                 Some(FilesChoice::Download) => {
                     let _ = self.download(ui);
                 }
+                Some(FilesChoice::CopyFromUsb) => {
+                    let _ = self.copy_from_usb(ui);
+                }
             }
         }
         ui.note("Nova: the game files are ready");
@@ -234,64 +250,98 @@ impl Ctx<'_> {
 
     /// What the player chose to do about the missing files. `None`: they closed.
     fn files_page(&self, ui: &dyn Ui) -> Option<FilesChoice> {
-        if !self.download_allowed {
-            ui.page(
-                "The game files are missing",
-                &[
-                    "This package has none of Minecraft's own files, and Nova hands out",
-                    "none by itself. Bring the ones your own copy of Minecraft: Java",
-                    "Edition runs on, from a PC's Horizon resources folder:",
-                    "   /data/horizon/resources/26.3",
-                    "or on a USB drive, as horizon/resources/26.3, plugged in here.",
-                    "",
-                    "Cross: check the files again",
-                    "Circle: close Horizon",
-                ],
-            );
-            return match ask_key(ui) {
-                Key::Confirm => Some(FilesChoice::Check),
-                _ => None,
-            };
-        }
-        let mut download = false;
+        // What the console actually sees at the places the files may live: a folder that
+        // is there without its manifest is a copy in the wrong shape, not nothing at all.
+        let placed: Vec<String> = crate::resources_report(self.base)
+            .into_iter()
+            .filter(|(_, marked)| !marked)
+            .map(|(dir, _)| format!("   there, but no manifest yet: {}", dir.display()))
+            .collect();
+        // The player who opted in before (HORIZON_NOVA_DOWNLOAD=1) gets Download first.
+        let mut choice = if self.download_allowed { 1 } else { 2 };
         loop {
-            let rows = [
-                if download {
-                    "   Check the files again"
-                } else {
-                    ">  Check the files again"
-                },
-                if download {
-                    ">  Download from Mojang"
-                } else {
-                    "   Download from Mojang"
-                },
+            let rows: Vec<String> = vec![
+                row(choice, 0, "Copy ready files from a USB drive"),
+                row(choice, 1, "Download from Mojang's servers"),
+                row(choice, 2, "Check the files again"),
             ];
-            ui.page(
-                "The game files are missing",
-                &[
-                    "Bring your own copy's files over (USB, or GoldHEN's FTP into",
-                    "/data/horizon/resources/26.3), or, with an account that owns",
-                    "the game, download them from Mojang's public servers.",
-                    "",
-                    rows[0],
-                    rows[1],
-                    "",
-                    "Cross: select",
-                    "Circle: close Horizon",
-                ],
-            );
+            let mut lines: Vec<String> = vec![
+                "Nova looks for a folder holding horizon-resources.json, at:".into(),
+                "   /data/horizon/resources/<version>".into(),
+                "   a USB drive's horizon/resources/<version> or resources/<version>".into(),
+                String::new(),
+            ];
+            lines.extend(placed.iter().cloned());
+            if !placed.is_empty() {
+                lines.push(String::new());
+            }
+            lines.push("The manifest is what a PC's Horizon launcher writes when it".into());
+            lines.push("prepares the folder; a plain copy of .minecraft will not be found.".into());
+            lines.push(String::new());
+            lines.extend(rows.iter().cloned());
+            lines.push(String::new());
+            lines.push("Up/Down: choose   Cross: select   Circle: close Horizon".into());
+            let shown: Vec<&str> = lines.iter().map(|line| line.as_str()).collect();
+            ui.page("The game files are missing", &shown);
             match ui.key() {
-                Some(Key::Up | Key::Down) => download = !download,
+                Some(Key::Up) => choice = (choice + 2) % 3,
+                Some(Key::Down) => choice = (choice + 1) % 3,
                 Some(Key::Confirm) => {
-                    return Some(if download {
-                        FilesChoice::Download
-                    } else {
-                        FilesChoice::Check
+                    return Some(match choice {
+                        0 => FilesChoice::CopyFromUsb,
+                        1 => FilesChoice::Download,
+                        _ => FilesChoice::Check,
                     });
                 }
                 Some(Key::Back) => return None,
                 _ => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
+    /// The player's own ready files, copied whole from a USB drive onto the console, so
+    /// the drive can go back to the PC. The copy swaps in at the end: a stopped one
+    /// leaves the console's files as they were.
+    fn copy_from_usb(&self, ui: &dyn Ui) -> bool {
+        ui.note("Nova: copying the game files from USB");
+        loop {
+            let step = std::sync::Mutex::new(None::<Step>);
+            let shown = std::sync::Mutex::new(String::new());
+            let (result, cancelled) = in_background(
+                ui,
+                &|cancel: &AtomicBool| {
+                    (self.copy)(cancel, &|now| {
+                        *step.lock().unwrap_or_else(|e| e.into_inner()) = Some(now)
+                    })
+                },
+                &|| {
+                    let now = step.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let text = describe(now.as_ref());
+                    let stop = match now {
+                        Some(Step::Copying { .. }) => "Circle: stop",
+                        _ => "Almost done. Please wait.",
+                    };
+                    let mut shown = shown.lock().unwrap_or_else(|e| e.into_inner());
+                    if *shown != text {
+                        ui.page("Copying the game files from USB", &[&text, "", stop]);
+                        *shown = text;
+                    }
+                },
+            );
+            match result {
+                Ok(()) => return true,
+                Err(e) => {
+                    ui.note(&format!("Nova: no game files: {e}"));
+                    let (title, text) = if cancelled {
+                        ("Stopped", crate::setup::fetch::CANCELLED)
+                    } else {
+                        ("The copy didn't work", e.as_str())
+                    };
+                    ui.page(title, &[text, "", "Cross: try again", "Circle: back to the files"]);
+                    if ask_key(ui) == Key::Back {
+                        return false;
+                    }
+                }
             }
         }
     }
@@ -355,8 +405,9 @@ impl Ctx<'_> {
 }
 
 enum FilesChoice {
-    Check,
+    CopyFromUsb,
     Download,
+    Check,
 }
 
 /// The console's own keyboard for the launcher: the system's IME dialog over the pad
@@ -425,11 +476,28 @@ pub fn first_start(
         let tell = |line: &str| crate::note(&format!("Nova: {line}"));
         crate::setup::install(&source, &facts, &base, &target, cancel, step, &tell)
     };
+    let copy: Install<'_> = &|cancel, step| {
+        let source = crate::usb_prepared_dir(|dir| dir.join("horizon-resources.json").is_file())
+            .ok_or("No USB drive has a prepared folder (horizon/resources/<version>).")?;
+        let version = source
+            .file_name()
+            .ok_or("The USB folder has no name to copy it under.")?
+            .to_owned();
+        let tell = |line: &str| crate::note(&format!("Nova: {line}"));
+        crate::setup::copy_prepared(
+            &source,
+            &base.join("resources").join(&version),
+            cancel,
+            step,
+            &tell,
+        )
+    };
     let ctx = Ctx {
         base: &base,
         user: crate::USER_ID.load(std::sync::atomic::Ordering::Relaxed),
         prepared: &|| marked(&resources()),
         install,
+        copy,
         download_allowed: download_allowed(),
     };
     let screen = crate::StartScreen {
@@ -568,6 +636,7 @@ mod tests {
     struct Testbed {
         prepared: Box<dyn Fn() -> bool + Sync>,
         install: Box<dyn Fn(&AtomicBool, &(dyn Fn(Step) + Sync)) -> Result<(), String> + Sync>,
+        copy: Box<dyn Fn(&AtomicBool, &(dyn Fn(Step) + Sync)) -> Result<(), String> + Sync>,
     }
 
     impl Testbed {
@@ -576,6 +645,7 @@ mod tests {
             Self {
                 prepared: Box::new(|| true),
                 install: Box::new(|_, _| panic!("install for nobody")),
+                copy: Box::new(|_, _| panic!("copy for nobody")),
             }
         }
 
@@ -590,6 +660,7 @@ mod tests {
                 user,
                 prepared: &self.prepared,
                 install: &self.install,
+                copy: &self.copy,
                 download_allowed,
             }
         }
@@ -672,6 +743,7 @@ mod tests {
         let bed = Testbed {
             prepared: Box::new(move || checks.fetch_add(1, Relaxed) >= 2),
             install: Box::new(|_, _| panic!("nothing is downloaded by import")),
+            ..Testbed::always()
         };
         let ctx = bed.ctx(&base, 1, false);
         let player = Player::new(
@@ -683,7 +755,7 @@ mod tests {
         );
         assert!(ctx.files(&player));
         assert!(
-            player.saw("/data/horizon/resources/26.3"),
+            player.saw("/data/horizon/resources/"),
             "the page says where they go"
         );
 
@@ -691,6 +763,7 @@ mod tests {
         let never = Testbed {
             prepared: Box::new(|| false),
             install: Box::new(|_, _| panic!("nothing is downloaded by import")),
+            ..Testbed::always()
         };
         let ctx = never.ctx(&base, 1, false);
         let player = Player::new(&[("The game files are missing", Key::Back)], &[]);
@@ -712,11 +785,11 @@ mod tests {
                     Ok(())
                 }
             }),
+            ..Testbed::always()
         };
         let ctx = bed.ctx(&base, 1, true);
         let player = Player::new(
             &[
-                ("The game files are missing", Key::Down),
                 ("The game files are missing", Key::Confirm),
                 ("The download didn't work", Key::Confirm),
             ],

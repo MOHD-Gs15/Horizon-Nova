@@ -24,6 +24,8 @@ pub enum Step {
     Sounds(f32),
     /// The file the game loads quickly from.
     Packing,
+    /// Ready files coming over from a USB drive, whole.
+    Copying { done: u64, total: u64 },
 }
 
 /// Downloads the game into `base` and assembles it at `resources`. A stopped download goes on
@@ -69,6 +71,71 @@ pub fn install(
     }
     step(Step::Packing);
     pack(resources, note);
+    Ok(())
+}
+
+/// Copies a ready-made prepared folder (a USB drive's) onto the console, so the drive
+/// can go back to the PC. The machine's own `horizon-data.bin` is left behind: it names
+/// the folder it was packed in, so a moved copy's is stale, and the game writes a fresh
+/// one on the first start that finds none. Everything else is copied as it is. The copy
+/// lands in `<to>.new` and swaps in whole, so a stopped copy leaves the old files as
+/// they were.
+pub fn copy_prepared(
+    from: &Path,
+    to: &Path,
+    cancel: &AtomicBool,
+    step: &(dyn Fn(Step) + Sync),
+    note: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    let mut files = Vec::new();
+    list_copyable(from, &mut files, note)?;
+    let total: u64 = files.iter().map(|(_, size)| size).sum();
+    let staging = {
+        let mut name = to.as_os_str().to_owned();
+        name.push(".new");
+        PathBuf::from(name)
+    };
+    remove_dir(&staging)?;
+    let mut done = 0u64;
+    for (path, size) in &files {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(fetch::CANCELLED.to_string());
+        }
+        let rel = path
+            .strip_prefix(from)
+            .map_err(|_| "The USB folder moved while copying".to_string())?;
+        let to_file = staging.join(rel);
+        if let Some(parent) = to_file.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::copy(path, &to_file).map_err(|e| format!("{}: {e}", path.display()))?;
+        done += *size;
+        step(Step::Copying { done, total });
+    }
+    remove_dir(to)?;
+    std::fs::rename(&staging, to).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(())
+}
+
+/// Every file under `dir` but the machine's own `horizon-data.bin`, as (path, size).
+fn list_copyable(
+    dir: &Path,
+    out: &mut Vec<(PathBuf, u64)>,
+    note: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            list_copyable(&path, out, note)?;
+        } else if path.file_name().is_some_and(|name| name == "horizon-data.bin") {
+            note(&format!("left behind (the game repacks it): {}", path.display()));
+        } else if path.is_file() {
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push((path, size));
+        }
+    }
     Ok(())
 }
 
@@ -166,6 +233,30 @@ mod tests {
         assert!(!out.join("assets/minecraft/lang").exists());
         list("minecraft/sounds/../../../../escaped");
         assert!(add_sounds(&index, &dir, &out, &|_| {}).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_usb_copy_lands_whole_and_leaves_the_machine_own_packed_file_behind() {
+        let dir = mock::folder("copy");
+        let from = dir.join("usb").join("26.3");
+        std::fs::create_dir_all(from.join("assets/minecraft/sounds")).unwrap();
+        std::fs::write(from.join("horizon-resources.json"), b"{}").unwrap();
+        std::fs::write(from.join("assets/minecraft/sounds/cow.ogg"), b"ogg").unwrap();
+        std::fs::write(from.join("horizon-data.bin"), b"stale").unwrap();
+        let to = dir.join("console").join("26.3");
+        copy_prepared(&from, &to, &AtomicBool::new(false), &|_| {}, &|_| {}).unwrap();
+        assert_eq!(std::fs::read(to.join("horizon-resources.json")).unwrap(), b"{}");
+        assert_eq!(
+            std::fs::read(to.join("assets/minecraft/sounds/cow.ogg")).unwrap(),
+            b"ogg"
+        );
+        // The machine's own packed file names its folder, so a moved one is stale.
+        assert!(!to.join("horizon-data.bin").exists());
+        // A stopped copy leaves the console's old files as they were.
+        std::fs::write(to.join("horizon-resources.json"), b"changed").unwrap();
+        assert!(copy_prepared(&from, &to, &AtomicBool::new(true), &|_| {}, &|_| {}).is_err());
+        assert_eq!(std::fs::read(to.join("horizon-resources.json")).unwrap(), b"changed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

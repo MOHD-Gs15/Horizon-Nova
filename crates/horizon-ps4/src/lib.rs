@@ -620,25 +620,92 @@ pub fn prepared_resources_dir(base: &Path) -> PathBuf {
 }
 
 /// Locate an optional file (such as `horizon-facts-26.3.zip` or `msa_client_id.txt`) across
-/// `/data/horizon`, `/mnt/usb0/horizon`, `/mnt/usb1/horizon`, and `/app0`.
+/// `/data/horizon`, `/mnt/usb0/horizon`, the USB sticks' own roots, and `/app0`.
 pub fn find_external_file(filename: &str) -> Option<PathBuf> {
     let mut candidates = vec![data_dir().join(filename)];
     for usb in PS4_USB_ROOTS {
-        candidates.push(Path::new(usb).join(filename));
+        let usb = Path::new(usb);
+        candidates.push(usb.join(filename));
+        if let Some(stick) = usb.parent() {
+            candidates.push(stick.join(filename));
+        }
     }
     candidates.push(Path::new(PS4_APP0_ROOT).join("assets").join(filename));
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// The resources folder a console starts with: the first prepared one of the internal drive's,
-/// a USB drive's and the package's own, else the internal drive's (where the asset fetcher
-/// writes).
-pub fn default_resources_dir(base: &Path, is_prepared: impl Fn(&Path) -> bool) -> PathBuf {
-    let hdd = prepared_resources_dir(base);
-    let mut candidates = vec![hdd.clone()];
-    candidates.extend(PS4_USB_ROOTS.iter().map(|usb| prepared_resources_dir(Path::new(usb))));
+/// The version folders that sit in a resources folder, sorted: a player may name their
+/// copy's folder after their own version of Minecraft rather than the pinned one, and a
+/// copy landed one folder up or down should still be seen.
+fn prepared_version_dirs(resources: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = match std::fs::read_dir(resources) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|dir| {
+                dir.is_dir() && dir.extension() != Some(std::ffi::OsStr::new("new"))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    found.sort();
+    found
+}
+
+/// Every folder the console looks at for prepared game files, best first: the pinned
+/// version on the internal drive, then any version folder beside it, then a USB drive's
+/// (its `horizon` folder and the stick's own root), then the package's. The files page
+/// reports the ones that exist, so a copy placed in the wrong place, or one still
+/// without its `horizon-resources.json`, can be told apart from nothing at all.
+pub fn resources_candidates(base: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![prepared_resources_dir(base)];
+    candidates.extend(prepared_version_dirs(&base.join("resources")));
+    for usb in PS4_USB_ROOTS {
+        let usb = Path::new(usb);
+        candidates.push(prepared_resources_dir(usb));
+        candidates.extend(prepared_version_dirs(&usb.join("resources")));
+        if let Some(stick) = usb.parent() {
+            candidates.extend(prepared_version_dirs(&stick.join("resources")));
+        }
+    }
     candidates.push(Path::new(PS4_APP0_ROOT).join("resources"));
     candidates
+}
+
+/// What the console sees at each place the files may live: the folder and whether it
+/// holds a prepared manifest. A folder there without one is the usual "my files are in
+/// place" case: the copy landed, but it is not a prepared folder yet.
+pub fn resources_report(base: &Path) -> Vec<(PathBuf, bool)> {
+    resources_candidates(base)
+        .into_iter()
+        .map(|dir| {
+            let marked = dir.join("horizon-resources.json").is_file();
+            (dir, marked)
+        })
+        .collect()
+}
+
+/// The first prepared folder on a USB drive (its `horizon` folder, or the stick's own
+/// root), for copying onto the console.
+pub fn usb_prepared_dir(is_prepared: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    for usb in PS4_USB_ROOTS {
+        let usb = Path::new(usb);
+        candidates.push(prepared_resources_dir(usb));
+        candidates.extend(prepared_version_dirs(&usb.join("resources")));
+        if let Some(stick) = usb.parent() {
+            candidates.extend(prepared_version_dirs(&stick.join("resources")));
+        }
+    }
+    candidates.into_iter().find(|dir| is_prepared(dir))
+}
+
+/// The resources folder a console starts with: the first prepared one of the internal
+/// drive's, a USB drive's and the package's own, else the internal drive's (where the
+/// asset fetcher and the USB copy write).
+pub fn default_resources_dir(base: &Path, is_prepared: impl Fn(&Path) -> bool) -> PathBuf {
+    let hdd = prepared_resources_dir(base);
+    resources_candidates(base)
         .into_iter()
         .find(|dir| is_prepared(dir))
         .unwrap_or(hdd)
@@ -887,5 +954,56 @@ mod tests {
         let mut out = [0i16; 4];
         pcm_from_f32(&[1.0, -1.0, 2.0, 0.5], &mut out);
         assert_eq!(out, [32767, -32767, 32767, 16383]);
+    }
+}
+
+#[cfg(test)]
+mod resources_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("horizon-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_pinned_version_is_the_first_candidate_and_any_other_version_folder_follows() {
+        let base = scratch("candidates");
+        std::fs::create_dir_all(base.join("resources").join("26.3")).unwrap();
+        std::fs::create_dir_all(base.join("resources").join("1.21.x")).unwrap();
+        let dirs = resources_candidates(&base);
+        assert_eq!(dirs[0], prepared_resources_dir(&base));
+        assert!(dirs.contains(&base.join("resources").join("1.21.x")));
+        // The installer's staging folder is never a candidate.
+        std::fs::create_dir_all(base.join("resources").join("26.3.new")).unwrap();
+        assert!(!resources_candidates(&base).contains(&base.join("resources").join("26.3.new")));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_prepared_folder_by_any_name_is_found() {
+        let base = scratch("scan");
+        let marked = |dir: &Path| dir.join("horizon-resources.json").is_file();
+        // Nothing anywhere: the pinned folder, where the fetcher and the copy write.
+        assert_eq!(default_resources_dir(&base, marked), prepared_resources_dir(&base));
+        let odd = base.join("resources").join("1.21.4");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join("horizon-resources.json"), "{}").unwrap();
+        assert_eq!(default_resources_dir(&base, marked), odd);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_report_tells_a_folder_without_its_manifest_from_nothing() {
+        let base = scratch("report");
+        let dir = base.join("resources").join("26.3");
+        std::fs::create_dir_all(&dir).unwrap();
+        let report = resources_report(&base);
+        assert!(!report.iter().find(|(p, _)| p == &dir).unwrap().1);
+        std::fs::write(dir.join("horizon-resources.json"), "{}").unwrap();
+        assert!(resources_report(&base).iter().find(|(p, _)| p == &dir).unwrap().1);
+        std::fs::remove_dir_all(base).unwrap();
     }
 }
